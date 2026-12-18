@@ -308,6 +308,28 @@ public sealed class PrintMonitorEngineTests
         Assert.Equal(string.Empty, job.ErrorMessage);
     }
 
+    [Fact]
+    public async Task FastPagePeak_RecoversTailPagesWhenQueuePollMissedThem()
+    {
+        using var db = TestDatabase.Create();
+        var harness = new EngineHarness(db);
+        await harness.StartAsync();
+
+        await harness.CycleAsync(TestData.Collection(TestData.Printer(
+            jobs: TestData.Job(501, "A标签_尾页补采", 1, 0, JobStatusFlags.Printing))));
+        var active = Assert.Single(await db.Jobs.GetActiveAsync(default));
+        Assert.Equal(1, active.TotalPages);
+
+        // 队列主轮询只来得及看到 1 页；后台高频采样器已看到 800 页峰值。
+        harness.Collector.JobPeak = (800, 0, 1);
+        await harness.CycleAsync(TestData.Collection(TestData.Printer()));
+
+        var job = Assert.Single(await db.Jobs.QueryAsync(new JobQuery { IncludeActive = true, Limit = 100 }, default));
+        Assert.Equal(800, job.TotalPages);
+        Assert.Equal(800, job.RegisteredQuantity);
+        Assert.Equal(JobLifecycleState.PendingConfirmation, job.Status);
+    }
+
     private static PrintLogEvent RenderingEvent(
         DateTime atUtc,
         int jobId,

@@ -32,11 +32,25 @@ public static class JobFinalizationResolver
     {
         var finalState = ResolveFinalState(job);
         var decision = PageCountResolver.ResolveFinal(finalState, job);
+        var preserveManual = job.QuantitySource == QuantitySource.Manual;
+        var quantity = decision.Quantity;
         // 份数来自 DEVMODE/805 推断时，即使页数对齐也按“估算/需复核”，不标为已确认。
         var confidence = job.Copies > 1 && decision.Confidence == QuantityConfidence.Confirmed
             ? QuantityConfidence.Estimated
             : decision.Confidence;
-        var preserveManual = job.QuantitySource == QuantitySource.Manual;
+        // 大份数任务尾页常来不及刷新（如 800 份只采到 786/799 页，实际已打印完）：
+        // 已采到 90% 以上且非取消/失败时，按份数补足，并标记估算待复核。
+        if (!preserveManual &&
+            job.Copies > 1 &&
+            quantity > 0 &&
+            quantity < job.Copies &&
+            quantity * 10L >= job.Copies * 9L &&
+            finalState is JobLifecycleState.Completed or JobLifecycleState.CompletedAfterRecovery or JobLifecycleState.PendingConfirmation)
+        {
+            quantity = job.Copies;
+            confidence = QuantityConfidence.Estimated;
+        }
+
         var needsReview = finalState is JobLifecycleState.Completed or JobLifecycleState.CompletedAfterRecovery
             ? confidence != QuantityConfidence.Confirmed
             : true;
@@ -75,7 +89,7 @@ public static class JobFinalizationResolver
         {
             Status = finalState,
             EventType = EventForFinalState(finalState),
-            RegisteredQuantity = decision.Quantity,
+            RegisteredQuantity = quantity,
             QuantitySource = decision.Source,
             QuantityConfidence = confidence,
             NeedsReview = needsReview,

@@ -62,10 +62,12 @@ internal sealed class FakeClock : IClock
     public void Advance(TimeSpan by) => UtcNow = UtcNow.Add(by);
 }
 
-internal sealed class FakeCollector : IPrinterCollector
+internal sealed class FakeCollector : IPrinterCollector, IJobPagePeakSource
 {
     public PrinterCollectionResult? Next { get; set; }
     public Func<PrinterScope, PrinterCollectionResult>? Handler { get; set; }
+    /// <summary>模拟高频采样器返回的任务峰值（总页数、已打印、份数）。</summary>
+    public (int TotalPages, int PagesPrinted, int Copies)? JobPeak { get; set; }
 
     public Task<PrinterCollectionResult> CollectAsync(PrinterScope scope, CancellationToken cancellationToken)
     {
@@ -75,6 +77,28 @@ internal sealed class FakeCollector : IPrinterCollector
     public Task<PrinterCollectionResult> DiscoverAsync(CancellationToken cancellationToken)
     {
         return Task.FromResult(Next ?? Empty());
+    }
+
+    public bool TryGetJobPeak(
+        string printerName,
+        int jobId,
+        DateTime? submittedAtUtc,
+        out int totalPages,
+        out int pagesPrinted,
+        out int copies)
+    {
+        if (JobPeak is { } peak)
+        {
+            totalPages = peak.TotalPages;
+            pagesPrinted = peak.PagesPrinted;
+            copies = peak.Copies;
+            return true;
+        }
+
+        totalPages = 0;
+        pagesPrinted = 0;
+        copies = 1;
+        return false;
     }
 
     public static PrinterCollectionResult Empty() => new()

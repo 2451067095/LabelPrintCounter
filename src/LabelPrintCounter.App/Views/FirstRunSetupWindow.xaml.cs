@@ -43,7 +43,7 @@ public partial class FirstRunSetupWindow : Window
 
         AutoStartCheck.IsChecked = _firstRun || services.Settings.AutoStart;
         AutoCleanCacheCheck.IsChecked = services.Settings.AutoCleanCacheEnabled;
-        var version = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.8.2";
+        var version = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.8.3";
         var fallbackNote = services.Paths.IsFallbackDataDirectory
             ? "（默认数据目录不可写，已改用便携目录）"
             : string.Empty;

@@ -1083,6 +1083,7 @@ public sealed partial class PrintMonitorService
         string? errorDescription,
         CancellationToken cancellationToken)
     {
+        ApplyFastPagePeaks(job);
         var finalization = JobFinalizationResolver.Resolve(job);
         var previouslyTerminal = job.IsTerminal;
         var previousStatus = job.Status;
@@ -1115,6 +1116,28 @@ public sealed partial class PrintMonitorService
         if (!previouslyTerminal || previousStatus != finalization.Status)
         {
             await NotifyFinalizationAsync(job, finalization, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// 主轮询可能漏掉 WPS 多份任务的末尾页数（如 50 份只采到 35、800 份只采到 786）；
+    /// 终态判定前用采集器的高频峰值补齐页数/份数，避免登记数量偏小。
+    /// </summary>
+    private void ApplyFastPagePeaks(PrintJobRecord job)
+    {
+        if (_collector is not IJobPagePeakSource peaks ||
+            !peaks.TryGetJobPeak(job.PrinterName, job.JobId, job.SubmittedAtUtc,
+                out var totalPages, out var pagesPrinted, out var copies))
+        {
+            return;
+        }
+
+        job.TotalPages = Math.Max(job.TotalPages, totalPages);
+        job.PagesPrinted = Math.Max(job.PagesPrinted, pagesPrinted);
+        job.PagesPrintedPeak = Math.Max(job.PagesPrintedPeak, pagesPrinted);
+        if (copies > 1)
+        {
+            job.Copies = Math.Max(job.Copies, copies);
         }
     }
 

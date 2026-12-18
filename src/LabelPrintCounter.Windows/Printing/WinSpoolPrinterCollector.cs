@@ -11,8 +11,10 @@ namespace LabelPrintCounter.Windows.Printing;
 /// Windows Print Spooler 采集器。使用 EnumPrinters（发现）、OpenPrinter + GetPrinter（实时状态）
 /// 与 EnumJobs(Level=2, JOB_INFO_2)（任务队列）。所有结构体/函数出处见 README。
 /// </summary>
-public sealed class WinSpoolPrinterCollector : IPrinterCollector
+public sealed class WinSpoolPrinterCollector : IPrinterCollector, IJobPagePeakSource
 {
+    private readonly FastJobPagePeakTracker _peakTracker = new();
+
     public Task<PrinterCollectionResult> CollectAsync(PrinterScope scope, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(scope);
@@ -47,7 +49,7 @@ public sealed class WinSpoolPrinterCollector : IPrinterCollector
         return result;
     }
 
-    private static PrinterCollectionResult CollectCore(PrinterScope scope, CancellationToken cancellationToken)
+    private PrinterCollectionResult CollectCore(PrinterScope scope, CancellationToken cancellationToken)
     {
         var result = new PrinterCollectionResult { CollectedAtUtc = DateTime.UtcNow };
         var all = EnumerateAllPrinters();
@@ -131,7 +133,45 @@ public sealed class WinSpoolPrinterCollector : IPrinterCollector
             }
         }
 
+        _peakTracker.UpdateTrackedPrinters(result.Printers
+            .Where(p => p.Jobs.Count > 0)
+            .Select(p => (p.PrinterName, p.PortName))
+            .ToList());
+        ApplyFastPagePeaks(result.Printers);
         return result;
+    }
+
+    public bool TryGetJobPeak(
+        string printerName,
+        int jobId,
+        DateTime? submittedAtUtc,
+        out int totalPages,
+        out int pagesPrinted,
+        out int copies)
+    {
+        return _peakTracker.TryGetJobPeak(printerName, jobId, submittedAtUtc, out totalPages, out pagesPrinted, out copies);
+    }
+
+    private void ApplyFastPagePeaks(List<PrinterSnapshot> printers)
+    {
+        foreach (var printer in printers)
+        {
+            foreach (var job in printer.Jobs)
+            {
+                if (!_peakTracker.TryGetJobPeak(printer.PrinterName, job.JobId, job.SubmittedAtUtc,
+                        out var totalPages, out var pagesPrinted, out var copies))
+                {
+                    continue;
+                }
+
+                job.TotalPages = Math.Max(job.TotalPages, totalPages);
+                job.PagesPrinted = Math.Max(job.PagesPrinted, pagesPrinted);
+                if (copies > 1)
+                {
+                    job.Copies = Math.Max(job.Copies, copies);
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------------------
@@ -405,7 +445,7 @@ public sealed class WinSpoolPrinterCollector : IPrinterCollector
     /// 某些应用/驱动把“份数”放在 DEVMODE 而不是把副本展开成 TotalPages；此时队列页数只反映每份页数。
     /// 读取必须谨慎：指针为空、dmSize 不合理或份数非法时一律回退为 1，避免误把单份任务放大。
     /// </summary>
-    private static int ReadJobCopies(IntPtr devMode)
+    internal static int ReadJobCopies(IntPtr devMode)
     {
         if (devMode == IntPtr.Zero)
         {

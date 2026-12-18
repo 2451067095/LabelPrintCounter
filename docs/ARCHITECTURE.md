@@ -28,6 +28,7 @@ LabelPrintCounter.App (WPF UI / 托盘 / 设置 / 单实例 / 打包启动)
 - **状态机/监控**：`PrintMonitorService` 负责轮询、任务匹配、事件应用、终态判定、补打关联、重启恢复、通知。
 - **多份打印与轮询**：队列有活动任务时宿主将轮询间隔自适应缩短（最低约 60ms），以捕获 WPS 等应用快速展开/结束的多份作业页数；采集器从 `JOB_INFO_2.pDevMode` 读取 DEVMODE `dmCopies`（异常回退 1）；数量解析在份数未展开时按份数×页数估算，已展开时不重复相乘，推断数量按估算/待复核处理。
 - **事件日志份数**：启用 PrintService Operational 日志时，805（RenderJobDiag）的 `Copies` 与 307（DocumentPrinted，只记录单份页数）按 JobId+时间关联；修订/补录任务时应用份数，清理旧待确认说明。JobId 会复用，因此关联限制时间窗口并优先同打印机。
+- **高频尾页采样**：`FastJobPagePeakTracker` 对本地活动打印机每 15ms 采样页数/已打印/DEVMODE 份数峰值（不写库），通过 `IJobPagePeakSource` 在快照与终态判定前补齐；大份数展开场景有阈值防止“页数×份数”重复放大，尾页≥90% 按份数补足为估算。
 - **模板识别**：Excel 通过原生窗口对象模型读取活动工作簿/选中子表；WPS 通过本机回环桥接与 JS 加载项上报（不读取单元格内容）。
 - **统计**：按首次发现时间范围与打印机/品类/模板汇总；数据来自 `print_jobs` live 查询，无单独统计缓存。
 - **清理与备份**：`DataCleanupService` 按可选范围清理早于保留期的终态历史/异常/审核，事务化执行；`CacheCleanupService` 清理按日轮转日志与旧解压缓存。`AppServices` 组合清理选项、预览、SQLite 在线备份、日志留痕。

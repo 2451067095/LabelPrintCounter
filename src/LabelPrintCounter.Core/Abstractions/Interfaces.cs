@@ -22,6 +22,22 @@ public interface IPrinterCollector
     Task<PrinterCollectionResult> DiscoverAsync(CancellationToken cancellationToken);
 }
 
+/// <summary>
+/// 高频页数峰值来源：队列轮询有间隔，WPS 等应用快速展开/结束多份任务时，主轮询可能只采到
+/// 中间页数（如 50 份只报到 35、800 份只报到 786）。采集器可在后台高频采样并在此提供峰值，
+/// 在主轮询发现任务已消失/终态时补齐尾页，避免登记数量偏小。
+/// </summary>
+public interface IJobPagePeakSource
+{
+    bool TryGetJobPeak(
+        string printerName,
+        int jobId,
+        DateTime? submittedAtUtc,
+        out int totalPages,
+        out int pagesPrinted,
+        out int copies);
+}
+
 /// <summary>事件日志采集器：读取 PrintService 日志、检测日志状态并提供启用入口。</summary>
 public interface IPrintEventLogSource
 {

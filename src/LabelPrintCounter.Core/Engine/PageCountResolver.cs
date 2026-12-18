@@ -296,6 +296,15 @@ public static class PageCountResolver
             return value <= expectedPages && (long)value < (long)copies * expectedPages;
         }
 
+        // 每份页数未知时，只有“页数明显小”才视为未展开的每份页数。
+        // 大份数场景下，WPS 等应用会把副本展开成几百页（例如 800 份对应 786/799/800 页），
+        // 若仅凭 value < copies 就相乘，会把 786 页误放大成 60 多万；因此大份数只在
+        // 页数不超过少量页（≤16 且 ≤copies/10）时才按每份页数处理。
+        if (copies >= 10)
+        {
+            return value <= Math.Min(16, Math.Max(2, copies / 10));
+        }
+
         return value < copies;
     }
 }

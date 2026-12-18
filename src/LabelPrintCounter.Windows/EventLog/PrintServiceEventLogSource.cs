@@ -442,9 +442,11 @@ public sealed class PrintServiceEventLogSource : IPrintEventLogSource
             case PrintLogEventRole.Rendering:
                 // 805（RenderJobDiag）：307 的 PagesPrinted 是“单份页数”，份数只在这里；后续与 307 按 JobId+时间关联。
                 logEvent.JobId = ParseInt(values.Named("JobId") ?? values.Positional(1));
-                logEvent.Copies = ParseInt(values.Named("Copies"));
-                logEvent.PrinterName = values.Named("PrinterName") ?? string.Empty;
-                logEvent.DocumentName = values.Named("Document") ?? values.Named("DocumentName") ?? string.Empty;
+                // 标准 PrintService 805 使用命名 UserData 字段；这里为自定义/旧式事件源保留位置回退
+                // （顺序：JobId、Copies、PrinterName、Document；仅当事件无命名字段时使用）。
+                logEvent.Copies = ParseInt(values.Named("Copies") ?? values.Positional(2));
+                logEvent.PrinterName = values.Named("PrinterName") ?? values.Positional(3) ?? string.Empty;
+                logEvent.DocumentName = values.Named("Document") ?? values.Named("DocumentName") ?? values.Positional(4) ?? string.Empty;
                 break;
         }
 

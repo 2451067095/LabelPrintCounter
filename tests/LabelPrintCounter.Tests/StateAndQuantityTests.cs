@@ -417,6 +417,27 @@ public sealed class StateAndQuantityTests
         Assert.Equal(QuantityConfidence.Confirmed, wps.QuantityConfidence);
     }
 
+    [Fact]
+    public void ResolveQuantity_LargeCopies_NearExpandedTotal_DoesNotMultiplyAgain()
+    {
+        // 800 份展开为 786/799 页时，不能把 786/799 当成“每份页数”再乘 800（会变成 60 多万）。
+        var withEvent = Job(JobLifecycleState.Completed, total: 799, peak: 0);
+        withEvent.Copies = 800;
+        withEvent.EventLogOutcome = EventLogOutcome.Completed;
+        withEvent.EventLogPages = 1;
+        var eventDecision = PageCountResolver.ResolveFinal(JobLifecycleState.Completed, withEvent);
+        Assert.Equal(800, eventDecision.Quantity);
+
+        // 尾页未刷新（采到 786/800，98%），按份数补足为 800 并标记估算/待复核。
+        var nearComplete = Job(JobLifecycleState.Completed, total: 786, peak: 0);
+        nearComplete.Copies = 800;
+        var finalization = JobFinalizationResolver.Resolve(nearComplete);
+        Assert.Equal(JobLifecycleState.PendingConfirmation, finalization.Status);
+        Assert.Equal(800, finalization.RegisteredQuantity);
+        Assert.Equal(QuantityConfidence.Estimated, finalization.QuantityConfidence);
+        Assert.True(finalization.NeedsReview);
+    }
+
     private static PrintJobRecord Job(
         JobLifecycleState state,
         int total,
