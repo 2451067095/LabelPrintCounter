@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.IO;
+using System.Reflection;
 using System.Windows;
 using System.Windows.Threading;
 using LabelPrintCounter.App.Services;
@@ -42,13 +44,17 @@ public partial class App : Application
         }
     }
 
-    private static string InstanceMutexName => @"Local\LabelPrintCounter.SingleInstance" + InstanceScopeSuffix;
-    private static string ShowWindowEventName => @"Local\LabelPrintCounter.ShowMainWindow" + InstanceScopeSuffix;
+    // v1.8.4 起使用新一代单实例名称：旧版 v1.6.x/1.8.3 持有的是旧名称，不能再拦截新版本启动，
+    // 避免“双击新版却弹出旧版窗口（旧版界面可能显示更早版本号）”。同代实例之间仍正常唤醒。
+    private const string InstanceGenerationSuffix = ".v2";
+    private static string InstanceMutexName => @"Local\LabelPrintCounter.SingleInstance" + InstanceGenerationSuffix + InstanceScopeSuffix;
+    private static string ShowWindowEventName => @"Local\LabelPrintCounter.ShowMainWindow" + InstanceGenerationSuffix + InstanceScopeSuffix;
     private Mutex? _instanceMutex;
     private EventWaitHandle? _showWindowEvent;
     private RegisteredWaitHandle? _showWindowWait;
     private bool _ownsMutex;
     private bool _trayHintShown;
+    private readonly List<string> _closedOlderVersions = new();
     private volatile bool _showWindowRequested;
     private AppServices? _services;
     private MainWindow? _mainWindow;
@@ -100,6 +106,13 @@ public partial class App : Application
         try
         {
             var elevatedRelaunch = e.Args.Any(a => string.Equals(a, "--elevated-relaunch", StringComparison.OrdinalIgnoreCase));
+            if (!elevatedRelaunch)
+            {
+                // 升级场景：旧版仍在托盘运行时，主动关闭旧版实例，再启动新版。
+                // 旧版（如 v1.6.4）界面可能显示 1.6.x 的旧版本号；不关闭它就会被误认为“新版变成了旧版”。
+                TryCloseOlderInstances();
+            }
+
             var instanceAcquired = TryAcquireSingleInstance(elevatedRelaunch);
             if (!instanceAcquired)
             {
@@ -143,6 +156,10 @@ public partial class App : Application
             Directory.CreateDirectory(paths.LogDirectory);
             _logger = new FileLogger(Path.Combine(paths.LogDirectory, "app.log"));
             _logger.Info("启动阶段：路径与日志已初始化");
+            if (_closedOlderVersions.Count > 0)
+            {
+                _logger.Info("启动时已关闭旧版实例：" + string.Join("、", _closedOlderVersions));
+            }
             if (_showWindowEvent is not null)
             {
                 _logger.Info("单实例唤醒事件已注册");
@@ -437,6 +454,91 @@ public partial class App : Application
     {
         IsExiting = true;
         base.OnSessionEnding(e);
+    }
+
+    /// <summary>
+    /// 启动前关闭仍在运行的旧版 LabelPrintCounter 实例（v1.6.x/v1.8.3 等）。
+    /// 旧版界面可能显示更早的版本号，且旧版单实例会拦截新版启动；自动关闭可让双击新版直接看到新版界面。
+    /// 仅关闭“属于本软件且文件版本低于当前版本”的进程；同版本由单实例唤醒处理，不在此关闭。
+    /// </summary>
+    private void TryCloseOlderInstances()
+    {
+        if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("LABELPRINTCOUNTER_INSTANCE_SUFFIX")))
+        {
+            return;
+        }
+
+        try
+        {
+            var currentVersion = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 8, 4, 0);
+            var candidates = new List<(int Pid, Version Version)>();
+            foreach (var processName in new[] { "标签打印记数", "LabelPrintCounter" })
+            {
+                foreach (var process in Process.GetProcessesByName(processName))
+                {
+                    try
+                    {
+                        if (process.Id == Environment.ProcessId)
+                        {
+                            continue;
+                        }
+
+                        var path = process.MainModule?.FileName;
+                        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+                        {
+                            continue;
+                        }
+
+                        var info = FileVersionInfo.GetVersionInfo(path);
+                        if (!Version.TryParse(info.FileVersion ?? string.Empty, out var version))
+                        {
+                            continue;
+                        }
+
+                        var product = (info.ProductName ?? string.Empty) + " " + (info.FileDescription ?? string.Empty);
+                        var isOurApp = product.Contains("标签打印记数", StringComparison.Ordinal) ||
+                                       path.Contains("LabelPrintCounter", StringComparison.OrdinalIgnoreCase);
+                        if (isOurApp && version < currentVersion)
+                        {
+                            candidates.Add((process.Id, version));
+                        }
+                    }
+                    catch
+                    {
+                        // 进程可能刚退出或无权读取路径；忽略。
+                    }
+                    finally
+                    {
+                        process.Dispose();
+                    }
+                }
+            }
+
+            foreach (var candidate in candidates.DistinctBy(c => c.Pid))
+            {
+                try
+                {
+                    using var oldProcess = Process.GetProcessById(candidate.Pid);
+                    oldProcess.Kill(entireProcessTree: true);
+                    oldProcess.WaitForExit(5000);
+                    _closedOlderVersions.Add($"{candidate.Version}（PID {candidate.Pid}）");
+                }
+                catch
+                {
+                    // 旧版可能已自行退出或权限不足；即使没关掉，新版本使用新单实例名称仍可正常启动。
+                }
+            }
+
+            if (_closedOlderVersions.Count > 0)
+            {
+                // 等待旧版释放打印队列/数据库句柄，再启动新版。
+                Thread.Sleep(800);
+            }
+        }
+        catch
+        {
+            // 旧版检测失败不应阻止新版启动。
+        }
     }
 
     private bool TryAcquireSingleInstance(bool elevatedRelaunch)
