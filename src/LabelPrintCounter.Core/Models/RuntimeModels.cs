@@ -51,6 +51,8 @@ public sealed class PrintLogEvent
     public long? SizeBytes { get; set; }
     public int? PagesPrinted { get; set; }
     public int? TotalPages { get; set; }
+    /// <summary>事件 805（RenderJobDiag）中的打印份数；307 的 PagesPrinted 不包含份数。</summary>
+    public int? Copies { get; set; }
     public string ErrorCode { get; set; } = string.Empty;
     public string ErrorDescription { get; set; } = string.Empty;
 }

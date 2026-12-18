@@ -2,7 +2,7 @@
 
 ## 自动化测试
 
-当前共 **85** 项 xUnit 测试，由项目自带测试运行器执行（避免依赖受限电脑上的 VS 测试宿主）：
+当前共 **87** 项 xUnit 测试，由项目自带测试运行器执行（避免依赖受限电脑上的 VS 测试宿主）：
 
 ```powershell
 dotnet build LabelPrintCounter.sln -c Release --disable-build-servers -m:1
@@ -15,6 +15,7 @@ dotnet run --project tests\LabelPrintCounter.TestRunner\LabelPrintCounter.TestRu
 
 - **状态机与数量规则**：正常完成、取消、缺纸恢复、离线/错误、任务消失、307 修订、缺页估算、JobId 复用、补打、重启恢复；1000/2500 大页数与 80% 完成回退。
 - **多份打印**：DEVMODE `dmCopies` 未展开时的份数×页数、无页数兜底、已展开副本不重复相乘；自适应轮询逻辑由手工 WPS 多份打印验证。
+- **事件日志 805/307**：805 `Copies` 与 307 完成事件的 JobId/时间关联；待确认 1 页任务由 307+805 修订为已完成 800 并清除旧说明；仅事件日志补录 800 份。
 - **事件日志**：补录间隙任务、失败原因、Admin/Operational 日志解析、权限提示；伪造日志源测试。
 - **模板与品类**：Excel 2016 窗口/多子表批次映射、模板页数兜底、WPS 桥接上下文、品类规则优先级与归一化；测试工作簿/子表均为合成名称。
 - **统计与导出**：过滤/分组/汇总、标签汇总、打印机筛选、CSV 公式注入防护、XLSX OpenXML 包校验。

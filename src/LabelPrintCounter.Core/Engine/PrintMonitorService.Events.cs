@@ -4,6 +4,60 @@ namespace LabelPrintCounter.Core.Engine;
 
 public sealed partial class PrintMonitorService
 {
+    private readonly List<RenderingCopyHint> _renderingCopyHints = new();
+
+    private sealed record RenderingCopyHint(int JobId, int Copies, string PrinterName, DateTime TimeUtc);
+
+    /// <summary>
+    /// 记录事件 805（RenderJobDiag）中的份数；307 的 PagesPrinted 只是单份页数，
+    /// 需用同一 JobId 的 805 Copies 才能还原总打印量。仅在 Copies&gt;1 时保留。
+    /// </summary>
+    private void RememberRenderingCopies(PrintLogEvent logEvent)
+    {
+        if (logEvent.Role != PrintLogEventRole.Rendering || logEvent.JobId is not > 0 || logEvent.Copies is not > 1)
+        {
+            return;
+        }
+
+        _renderingCopyHints.Add(new RenderingCopyHint(
+            logEvent.JobId.Value,
+            logEvent.Copies.Value,
+            logEvent.PrinterName ?? string.Empty,
+            logEvent.TimeCreatedUtc));
+        _renderingCopyHints.RemoveAll(h => h.TimeUtc < logEvent.TimeCreatedUtc.AddHours(-2));
+    }
+
+    /// <summary>
+    /// 给 307 完成事件匹配最近的 805 份数（同 JobId、30 分钟内、优先同打印机），匹配后消费该提示。
+    /// WPS 等应用把多份展开成多次渲染时，307 的 PagesPrinted 往往只有 1（单份页数）。
+    /// </summary>
+    private int? TakeRenderingCopies(PrintLogEvent completed)
+    {
+        if (completed.JobId is not > 0)
+        {
+            return null;
+        }
+
+        var earliest = completed.TimeCreatedUtc.AddMinutes(-30);
+        var latest = completed.TimeCreatedUtc.AddSeconds(2);
+        var matches = _renderingCopyHints
+            .Where(h => h.JobId == completed.JobId && h.TimeUtc >= earliest && h.TimeUtc <= latest)
+            .OrderByDescending(h => h.TimeUtc)
+            .ToList();
+        if (matches.Count == 0)
+        {
+            return null;
+        }
+
+        var best = matches.FirstOrDefault(h =>
+                       !string.IsNullOrWhiteSpace(h.PrinterName) &&
+                       !string.IsNullOrWhiteSpace(completed.PrinterName) &&
+                       JobIdentity.PrinterEquals(h.PrinterName, completed.PrinterName))
+                   ?? matches[0];
+        _renderingCopyHints.Remove(best);
+        return best.Copies;
+    }
+
     private async Task ProcessLogEventAsync(PrintLogEvent logEvent, DateTime now, CancellationToken cancellationToken)
     {
         switch (logEvent.Role)
@@ -152,6 +206,7 @@ public sealed partial class PrintMonitorService
         var active = MatchActiveByEvent(logEvent);
         if (active is not null)
         {
+            active.ErrorMessage = string.Empty;
             ApplyCompletedEvidence(active, logEvent);
             await FinalizeTrackedJobAsync(
                 active,
@@ -206,12 +261,15 @@ public sealed partial class PrintMonitorService
                 var currentPeak = Math.Max(candidate.PagesPrinted, candidate.PagesPrintedPeak);
                 var currentBest = Math.Max(candidate.RegisteredQuantity, currentPeak);
                 var incomingPages = logEvent.PagesPrinted.GetValueOrDefault();
-                if (incomingPages <= 0 || incomingPages <= currentBest)
+                var incomingCopies = logEvent.Copies.GetValueOrDefault();
+                // 307 页数不高于已登记值时，通常不修订；但若 805 给出了份数（>1），仍可能把
+                // “1 页 × 800 份”从旧的 1 修正为 800，因此这种情况下允许继续。
+                if (incomingPages <= currentBest && incomingCopies <= 1)
                 {
-                    // 不因更低的 307 页数回退已经确认的峰值/登记数量。
                     return;
                 }
 
+                candidate.ErrorMessage = string.Empty;
                 ApplyCompletedEvidence(candidate, logEvent);
                 await FinalizeTrackedJobAsync(
                     candidate,
@@ -227,6 +285,7 @@ public sealed partial class PrintMonitorService
                 return;
             }
 
+            candidate.ErrorMessage = string.Empty;
             ApplyCompletedEvidence(candidate, logEvent);
             await FinalizeTrackedJobAsync(
                 candidate,
@@ -257,6 +316,11 @@ public sealed partial class PrintMonitorService
         job.EventLogPages = logEvent.PagesPrinted;
         job.EventLogEventTimeUtc = logEvent.TimeCreatedUtc;
         job.EventLogRecordId = logEvent.RecordId;
+        if (logEvent.Copies is > 1)
+        {
+            job.Copies = Math.Max(job.Copies, logEvent.Copies.Value);
+        }
+
         if (logEvent.PagesPrinted is > 0)
         {
             job.PagesPrinted = Math.Max(job.PagesPrinted, logEvent.PagesPrinted.Value);
@@ -736,6 +800,7 @@ public sealed partial class PrintMonitorService
             TotalPages = Math.Max(0, logEvent.TotalPages ?? 0),
             PagesPrinted = Math.Max(0, logEvent.PagesPrinted ?? 0),
             PagesPrintedPeak = Math.Max(0, logEvent.PagesPrinted ?? 0),
+            Copies = Math.Max(1, logEvent.Copies ?? 1),
             Status = JobLifecycleState.Discovered,
             IsTerminal = false,
             PortName = logEvent.PortName ?? string.Empty,

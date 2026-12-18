@@ -61,8 +61,14 @@ public static class PageCountResolver
     public static QuantityDecision ResolveFinal(JobLifecycleState finalStatus, PrintJobRecord job)
     {
         var rawPeak = Math.Max(job.PagesPrinted, job.PagesPrintedPeak);
-        var eventPages = job.EventLogPages.GetValueOrDefault();
-        var (total, peak, _) = ApplyCopies(job.TotalPages, rawPeak, job.Copies, job.TemplateExpectedPages);
+        var copies = Math.Max(1, job.Copies);
+        var expectedPages = Math.Max(0, job.TemplateExpectedPages);
+        var rawEventPages = job.EventLogPages.GetValueOrDefault();
+        // 307 的页数同样是“单份页数”；805 的份数需在事件页数上生效（若尚未展开）。
+        var eventPages = ShouldMultiplyCopies(rawEventPages, copies, expectedPages)
+            ? rawEventPages * copies
+            : rawEventPages;
+        var (total, peak, _) = ApplyCopies(job.TotalPages, rawPeak, copies, expectedPages);
         if (total == 0 && peak == 0 && eventPages == 0 && job.Copies > 1)
         {
             // 完全没有页数信息，但 DEVMODE 明确记录了份数：按“每份 1 页”兜底，避免 800 份被登记为 0。

@@ -436,8 +436,15 @@ public sealed class PrintServiceEventLogSource : IPrintEventLogSource
             case PrintLogEventRole.Deleting:
             case PrintLogEventRole.Spooling:
             case PrintLogEventRole.Printing:
-            case PrintLogEventRole.Rendering:
                 logEvent.JobId = ParseInt(values.Named("JobId") ?? values.Positional(1));
+                break;
+
+            case PrintLogEventRole.Rendering:
+                // 805（RenderJobDiag）：307 的 PagesPrinted 是“单份页数”，份数只在这里；后续与 307 按 JobId+时间关联。
+                logEvent.JobId = ParseInt(values.Named("JobId") ?? values.Positional(1));
+                logEvent.Copies = ParseInt(values.Named("Copies"));
+                logEvent.PrinterName = values.Named("PrinterName") ?? string.Empty;
+                logEvent.DocumentName = values.Named("Document") ?? values.Named("DocumentName") ?? string.Empty;
                 break;
         }
 

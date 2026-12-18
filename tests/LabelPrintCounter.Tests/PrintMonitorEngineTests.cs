@@ -241,6 +241,94 @@ public sealed class PrintMonitorEngineTests
     }
 
     [Fact]
+    public async Task EventLogCompleted_With805Copies_FillsMissedJobQuantity()
+    {
+        using var db = TestDatabase.Create();
+        var harness = new EngineHarness(db, settings =>
+        {
+            settings.EventLogEnabled = true;
+            settings.EventLogPollIntervalMs = 1000;
+        });
+        await harness.StartAsync();
+        var eventTime = harness.Clock.UtcNow.AddSeconds(2);
+        harness.EventLog.Batches.Enqueue(new[]
+        {
+            RenderingEvent(eventTime.AddSeconds(-1), 302, 800, TestData.PrinterName, 5000),
+            // 307 只记录单份页数 1；份数 800 在 805。
+            TestData.CompletedEvent(eventTime, 302, TestData.PrinterName, "A标签_多份打印", "bob", 1, recordId: 5001),
+        });
+
+        await harness.CycleAsync(TestData.Collection(TestData.Printer()));
+
+        var jobs = await db.Jobs.QueryAsync(new JobQuery { IncludeActive = true, Limit = 100 }, default);
+        var job = Assert.Single(jobs);
+        Assert.Equal(JobLifecycleState.Completed, job.Status);
+        Assert.Equal(302, job.JobId);
+        Assert.Equal(800, job.RegisteredQuantity);
+        Assert.Equal(QuantitySource.EventLogPages, job.QuantitySource);
+        Assert.Equal(QuantityConfidence.Estimated, job.QuantityConfidence);
+        Assert.Equal(EventLogOutcome.Completed, job.EventLogOutcome);
+    }
+
+    [Fact]
+    public async Task EventLog307_With805Copies_UpgradesPendingJobQuantity()
+    {
+        using var db = TestDatabase.Create();
+        var harness = new EngineHarness(db, settings =>
+        {
+            settings.EventLogEnabled = true;
+            settings.EventLogPollIntervalMs = 1000;
+        });
+        await harness.StartAsync();
+
+        // 第一次：队列只报 1 页 / 0 已打印，随后任务从队列消失，先判为待确认、登记 1。
+        await harness.CycleAsync(TestData.Collection(TestData.Printer(
+            jobs: TestData.Job(401, "A标签_多份打印", 1, 0, JobStatusFlags.Printing))));
+        await harness.CycleAsync(TestData.Collection(TestData.Printer()));
+
+        var pending = Assert.Single(await db.Jobs.QueryAsync(new JobQuery { IncludeActive = true, Limit = 100 }, default));
+        Assert.Equal(JobLifecycleState.PendingConfirmation, pending.Status);
+        Assert.Equal(1, pending.RegisteredQuantity);
+        Assert.NotEqual(string.Empty, pending.ErrorMessage);
+
+        // 第二次：805 给出份数 800，307 给出单份页数 1，同一 JobId；应修订为已完成 800，并清除旧“待确认”说明。
+        var eventTime = harness.Clock.UtcNow.AddSeconds(2);
+        harness.EventLog.Batches.Enqueue(new[]
+        {
+            RenderingEvent(eventTime.AddSeconds(-1), 401, 800, TestData.PrinterName, 5002),
+            TestData.CompletedEvent(eventTime, 401, TestData.PrinterName, "A标签_多份打印", "tester", 1, recordId: 5003),
+        });
+        await harness.CycleAsync(TestData.Collection(TestData.Printer()));
+
+        var job = Assert.Single(await db.Jobs.QueryAsync(new JobQuery { IncludeActive = true, Limit = 100 }, default));
+        Assert.Equal(JobLifecycleState.Completed, job.Status);
+        Assert.Equal(800, job.RegisteredQuantity);
+        Assert.Equal(QuantityConfidence.Estimated, job.QuantityConfidence);
+        Assert.Equal(EventLogOutcome.Completed, job.EventLogOutcome);
+        Assert.Equal(string.Empty, job.ErrorMessage);
+    }
+
+    private static PrintLogEvent RenderingEvent(
+        DateTime atUtc,
+        int jobId,
+        int copies,
+        string printer,
+        long recordId)
+    {
+        return new PrintLogEvent
+        {
+            LogName = "Microsoft-Windows-PrintService/Operational",
+            EventId = 805,
+            RecordId = recordId,
+            TimeCreatedUtc = atUtc,
+            Role = PrintLogEventRole.Rendering,
+            JobId = jobId,
+            Copies = copies,
+            PrinterName = printer,
+        };
+    }
+
+    [Fact]
     public async Task EventLogCompleted_RefinesAlreadyFinalizedPendingTask()
     {
         using var db = TestDatabase.Create();

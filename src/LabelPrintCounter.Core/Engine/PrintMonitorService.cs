@@ -1447,8 +1447,23 @@ public sealed partial class PrintMonitorService
                 .ThenBy(e => e.RecordId)
                 .ToList();
 
+            // 805（RenderJobDiag）给出份数，307 只给单份页数；先登记本批 805 提示，再给 307 匹配。
+            foreach (var rendering in events.Where(e => e.Role == PrintLogEventRole.Rendering))
+            {
+                RememberRenderingCopies(rendering);
+            }
+
             foreach (var logEvent in events)
             {
+                if (logEvent.Role == PrintLogEventRole.Completed && logEvent.Copies is not > 1)
+                {
+                    var copies = TakeRenderingCopies(logEvent);
+                    if (copies is > 0)
+                    {
+                        logEvent.Copies = copies;
+                    }
+                }
+
                 await ProcessLogEventAsync(logEvent, now, cancellationToken).ConfigureAwait(false);
                 processed++;
                 if (!_lastEventConsumedUtc.HasValue || logEvent.TimeCreatedUtc > _lastEventConsumedUtc.Value)
