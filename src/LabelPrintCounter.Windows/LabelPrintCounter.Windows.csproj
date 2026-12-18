@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <RootNamespace>LabelPrintCounter.Windows</RootNamespace>
+    <AssemblyName>LabelPrintCounter.Windows</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\LabelPrintCounter.Core\LabelPrintCounter.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.0" />
+    <PackageReference Include="System.Diagnostics.EventLog" Version="10.0.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="WpsBridge\Addin\manifest.xml" LogicalName="LabelPrintCounter.Windows.WpsBridge.Addin.manifest.xml" />
+    <EmbeddedResource Include="WpsBridge\Addin\ribbon.xml" LogicalName="LabelPrintCounter.Windows.WpsBridge.Addin.ribbon.xml" />
+    <EmbeddedResource Include="WpsBridge\Addin\main.js" LogicalName="LabelPrintCounter.Windows.WpsBridge.Addin.main.js" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,75 @@
+<Window x:Class="LabelPrintCounter.App.Views.AuditWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="clr-namespace:LabelPrintCounter.App.Controls"
+        Title="修改记录与任务事件"
+        Width="900" Height="680" MinWidth="760" MinHeight="520"
+        WindowStartupLocation="CenterOwner"
+        ShowInTaskbar="False"
+        Background="{StaticResource AppBackgroundBrush}"
+        Foreground="{StaticResource TextPrimaryBrush}"
+        Icon="pack://application:,,,/Assets/app.ico">
+    <Grid Margin="16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="190"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <Border Style="{StaticResource CardStyle}" Padding="14">
+            <StackPanel>
+                <TextBlock x:Name="SummaryText" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                <TextBlock x:Name="StatusText" Style="{StaticResource SubtitleStyle}" Margin="0,5,0,0"/>
+            </StackPanel>
+        </Border>
+
+        <TextBlock Grid.Row="1" Text="手工修改记录（audit_log）" FontWeight="SemiBold" Margin="2,12,0,6"/>
+        <DataGrid x:Name="AuditGrid" Grid.Row="2">
+            <DataGrid.Columns>
+                <DataGridTextColumn Header="修改时间" Width="160" Binding="{Binding TimeDisplay}"
+                                    ElementStyle="{StaticResource CellTextStyle}"/>
+                <DataGridTextColumn Header="修改人" Width="110" Binding="{Binding OperatorName}"
+                                    ElementStyle="{StaticResource CellTextStyle}"/>
+                <DataGridTextColumn Header="字段" Width="110" Binding="{Binding FieldName}"
+                                    ElementStyle="{StaticResource CellTextStyle}"/>
+                <DataGridTextColumn Header="原值" Width="*" Binding="{Binding OldValue}"
+                                    ElementStyle="{StaticResource CellTextStyle}"/>
+                <DataGridTextColumn Header="新值" Width="*" Binding="{Binding NewValue}"
+                                    ElementStyle="{StaticResource CellTextStyle}"/>
+                <DataGridTextColumn Header="备注" Width="160" Binding="{Binding Notes}"
+                                    ElementStyle="{StaticResource CellTextStyle}"/>
+            </DataGrid.Columns>
+        </DataGrid>
+
+        <Border Grid.Row="3" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Padding="2,3">
+            <controls:PaginationBar x:Name="AuditPager" HorizontalAlignment="Right" PageChanged="AuditPager_PageChanged"/>
+        </Border>
+
+        <TextBlock Grid.Row="4" Text="任务事件（print_events）" FontWeight="SemiBold" Margin="2,10,0,6"/>
+        <DataGrid x:Name="EventsGrid" Grid.Row="5">
+                <DataGrid.Columns>
+                <DataGridTextColumn Header="事件时间" Width="160" Binding="{Binding TimeDisplay}"
+                                    ElementStyle="{StaticResource CellTextStyle}"/>
+                <DataGridTextColumn Header="事件类型" Width="100" Binding="{Binding EventTypeText}"
+                                    ElementStyle="{StaticResource CellTextStyle}"/>
+                <DataGridTextColumn Header="错误描述" Width="*" Binding="{Binding ErrorDescription}"
+                                    ElementStyle="{StaticResource CellTextStyle}"/>
+                <DataGridTextColumn Header="备注" Width="1.4*" Binding="{Binding Notes}"
+                                    ElementStyle="{StaticResource CellTextStyle}"/>
+            </DataGrid.Columns>
+        </DataGrid>
+
+        <Border Grid.Row="6" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Padding="2,3">
+            <controls:PaginationBar x:Name="EventsPager" HorizontalAlignment="Right" PageChanged="EventsPager_PageChanged"/>
+        </Border>
+
+        <StackPanel Grid.Row="7" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,10,0,0">
+            <Button Content="关闭" Style="{StaticResource PrimaryButton}" Click="Close_Click"/>
+        </StackPanel>
+    </Grid>
+</Window>

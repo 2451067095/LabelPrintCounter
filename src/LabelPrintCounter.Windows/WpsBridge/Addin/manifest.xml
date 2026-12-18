@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<manifest xmlns="http://schemas.wps.cn/oaassist/2019/manifest"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+    <id>labelprintcounterbridge</id>
+    <version>1.0.0</version>
+    <name>标签打印记数模板识别</name>
+    <description>向“标签打印记数”上报当前活动工作簿与工作表名称，用于识别多模板工作簿的标签模板。只读，不修改文档。</description>
+    <author>深圳市顺嘉印刷有限公司</author>
+    <hosts>
+        <host name="et"/>
+    </hosts>
+    <permissions>
+        <permission name="document.read"/>
+    </permissions>
+    <ribbon src="ribbon.xml"/>
+    <scripts>
+        <script src="js/main.js"/>
+    </scripts>
+</manifest>

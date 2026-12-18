@@ -1,0 +1,260 @@
+<UserControl x:Class="LabelPrintCounter.App.Views.SettingsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:LabelPrintCounter.App.Controls">
+    <UserControl.Resources>
+        <!-- 选中行文字为白色；规则表进入编辑时强制白底深色字，避免编辑文字与背景同色。 -->
+        <Style x:Key="RuleEditTextBoxStyle" TargetType="TextBox">
+            <Setter Property="FontFamily" Value="Microsoft YaHei UI, Segoe UI, Arial"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}"/>
+            <Setter Property="Background" Value="White"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="6,4"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+    </UserControl.Resources>
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel>
+                <TextBlock Text="设置" Style="{StaticResource PageTitleStyle}"/>
+                <TextBlock Style="{StaticResource SubtitleStyle}" Margin="0,4,0,0"
+                           Text="监控、缓存、启动与高级选项。"/>
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
+                <Button x:Name="ReloadButton" Content="重新加载" Style="{StaticResource SecondaryButton}"
+                        Click="Reload_Click" Margin="0,0,8,0"/>
+                <Button x:Name="SaveButton" Content="保存设置" Style="{StaticResource PrimaryButton}"
+                        Click="Save_Click"/>
+            </StackPanel>
+        </Grid>
+
+        <ScrollViewer Grid.Row="1" Margin="0,12,0,0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Margin="0,0,4,10">
+
+                <Border Style="{StaticResource CardStyle}" Margin="0,0,0,12">
+                    <StackPanel>
+                        <TextBlock Text="监控与启动" FontSize="15" FontWeight="SemiBold"/>
+                        <WrapPanel Margin="0,10,0,0">
+                            <StackPanel Margin="0,0,18,8">
+                                <TextBlock Text="轮询间隔（毫秒，100–60000）" Style="{StaticResource SubtitleStyle}" Margin="0,0,0,4"/>
+                                <TextBox x:Name="PollIntervalBox" Width="130"/>
+                            </StackPanel>
+                            <StackPanel Margin="0,0,18,8">
+                                <TextBlock Text="补打识别回溯（小时，1–720）" Style="{StaticResource SubtitleStyle}" Margin="0,0,0,4"/>
+                                <TextBox x:Name="ReprintLookbackBox" Width="130"/>
+                            </StackPanel>
+                            <StackPanel Margin="0,0,18,8">
+                                <TextBlock Text="导出目录" Style="{StaticResource SubtitleStyle}" Margin="0,0,0,4"/>
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBox x:Name="ExportDirectoryBox" Width="300"/>
+                                    <Button Content="浏览…" Style="{StaticResource SecondaryButton}" Click="Browse_Click" Margin="8,0,0,0"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </WrapPanel>
+
+                        <WrapPanel Margin="0,2,0,8">
+                            <CheckBox x:Name="AutoStartCheck" Content="开机自启（当前用户）" Margin="0,0,20,8"/>
+                            <CheckBox x:Name="MinimizeTrayCheck" Content="关闭窗口时最小化到托盘" Margin="0,0,20,8"/>
+                            <CheckBox x:Name="MinimizeOnMinimizeCheck" Content="最小化时隐藏到托盘" Margin="0,0,20,8"/>
+                            <CheckBox x:Name="StartMinimizedCheck" Content="手动启动时隐藏到托盘" Margin="0,0,20,8"
+                                      ToolTip="开机自启时始终静默启动到托盘；此选项只影响手动启动"/>
+                            <CheckBox x:Name="NotificationsCheck" Content="异常通知" Margin="0,0,20,8"/>
+                        </WrapPanel>
+
+                        <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,2,0,10"/>
+                        <WrapPanel VerticalAlignment="Center">
+                            <CheckBox x:Name="AutoCleanCacheCheck" Content="自动清理日志/缓存（按周期执行）" VerticalAlignment="Center" Margin="0,0,14,8"/>
+                            <TextBlock Text="日志/缓存保留天数" VerticalAlignment="Center" Style="{StaticResource SubtitleStyle}" Margin="0,0,6,8"/>
+                            <TextBox x:Name="CacheRetentionBox" Width="60" Margin="0,0,10,8" VerticalContentAlignment="Center"/>
+                            <Button x:Name="CleanCacheButton" Content="立即清理所选" Style="{StaticResource SecondaryButton}"
+                                    Click="CleanCacheNow_Click" Margin="0,0,12,8"/>
+                        </WrapPanel>
+                        <WrapPanel Margin="0,0,0,4">
+                            <TextBlock Text="业务数据清理范围（可选）" Style="{StaticResource SubtitleStyle}" VerticalAlignment="Center" Margin="0,0,10,6"/>
+                            <CheckBox x:Name="CleanHistoryCheck" Content="历史记录 / 统计分析（终态任务）" Margin="0,0,14,6"
+                                      ToolTip="清理早于业务数据保留天数的终态历史任务；统计分析由这些记录实时汇总，清理后统计同步减少。进行中任务永不清理。"/>
+                            <CheckBox x:Name="CleanEventsCheck" Content="异常记录" Margin="0,0,14,6"
+                                      ToolTip="清理早于业务数据保留天数的异常事件；关联进行中任务的事件不会清理。"/>
+                            <CheckBox x:Name="CleanAuditCheck" Content="审核 / 修改记录" Margin="0,0,14,6"
+                                      ToolTip="清理早于业务数据保留天数的审核记录；关联进行中任务的审核记录不会清理。删除历史任务时其审核记录会一并删除。"/>
+                        </WrapPanel>
+                        <WrapPanel Margin="0,0,0,4">
+                            <CheckBox x:Name="AutoCleanBusinessCheck" Content="自动清理业务数据（按上方勾选范围，启动/每 6 小时）" Margin="0,0,18,6"
+                                      ToolTip="与日志/缓存自动清理相互独立；业务范围默认不勾选，不勾选时不会删除任何历史/异常/审核数据。保存设置本身不会立即删除业务数据。"/>
+                            <CheckBox x:Name="BackupBeforeCleanupCheck" Content="清理前备份数据库（保留最近 5 份）" Margin="0,0,18,6"
+                                      ToolTip="清理业务数据前用 SQLite 在线备份到数据目录 backups\，保留最近 5 份；备份失败会取消此次业务数据清理。恢复方法：退出程序后，用备份文件替换 labelprintcounter.db（同时删除 -wal/-shm）。"/>
+                        </WrapPanel>
+                        <WrapPanel Margin="0,0,0,6">
+                            <TextBlock Text="业务数据保留天数" Style="{StaticResource SubtitleStyle}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                            <TextBox x:Name="DataRetentionBox" Width="60" Margin="0,0,8,0" VerticalContentAlignment="Center"/>
+                            <TextBlock Text="天（1–3650，仅在勾选业务数据范围时生效）" Style="{StaticResource SubtitleStyle}" VerticalAlignment="Center"/>
+                        </WrapPanel>
+                        <TextBlock x:Name="CacheCleanupStatusText" Style="{StaticResource SubtitleStyle}" TextWrapping="Wrap" Margin="0,0,0,4"/>
+                        <TextBlock Style="{StaticResource SubtitleStyle}" TextWrapping="Wrap" Margin="0,0,0,2"
+                                   Text="日志/缓存与业务数据分开设置保留天数，自动清理也分为“日志/缓存”和“业务数据”两个独立开关；业务数据范围默认不勾选，不勾选则不会自动删除任何历史、异常或审核数据。为避免误删，保存设置只立即清理日志/缓存，不直接删除业务数据；业务数据将在下次启动或每 6 小时自动清理，或点击“立即清理所选”立即执行（先预览确认）。勾选“清理前备份数据库”时，确实有业务数据将删除的情况下会先备份到数据目录 backups\（保留最近 5 份），备份失败则取消此次业务清理；清理仍不可恢复，建议保留备份。删除历史任务会同时删除其审核记录，异常事件保留但解除关联；进行中任务及其事件/审核记录永不清理；统计分析无单独缓存，随历史任务清理同步减少（异常/审核清理不改变统计数据）。"/>
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource CardStyle}" Margin="0,0,0,12">
+                    <StackPanel>
+                        <TextBlock Text="监控范围" FontSize="15" FontWeight="SemiBold"/>
+                        <StackPanel Margin="0,8,0,0">
+                            <StackPanel Orientation="Horizontal">
+                                <RadioButton x:Name="MonitorAllRadio" GroupName="MonitorScope" Content="监控全部打印机"
+                                             Checked="MonitorScope_Changed"/>
+                                <RadioButton x:Name="MonitorSelectedRadio" GroupName="MonitorScope" Content="仅监控以下打印机"
+                                             Margin="18,0,0,0" Checked="MonitorScope_Changed"/>
+                                <Button Content="刷新打印机列表" Style="{StaticResource LinkButton}" Click="RefreshPrinters_Click"
+                                        Margin="16,0,0,0"/>
+                                <TextBlock x:Name="PrintersStatusText" Style="{StaticResource SubtitleStyle}" VerticalAlignment="Center"
+                                           Margin="10,0,0,0"/>
+                            </StackPanel>
+                            <ListBox x:Name="PrinterList" Height="150" Margin="0,8,0,0"
+                                     BorderBrush="{StaticResource LineBrush}" BorderThickness="1" Background="#FAFCFF"
+                                     ScrollViewer.VerticalScrollBarVisibility="Auto">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                  Margin="6,4" HorizontalContentAlignment="Stretch">
+                                            <StackPanel Margin="4,0,0,0">
+                                                <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold"/>
+                                                <TextBlock Text="{Binding MetaText}" Style="{StaticResource SubtitleStyle}"
+                                                           FontSize="11.5" TextWrapping="Wrap"/>
+                                            </StackPanel>
+                                        </CheckBox>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource CardStyle}" Margin="0,0,0,12">
+                    <Expander IsExpanded="False">
+                        <Expander.Header>
+                            <TextBlock Text="品类映射规则" FontSize="15" FontWeight="SemiBold"/>
+                        </Expander.Header>
+                        <StackPanel Margin="0,10,0,0">
+                            <TextBlock Style="{StaticResource SubtitleStyle}" Margin="0,0,0,8" TextWrapping="Wrap"
+                                       Text="文档名或标签模板包含关键词即命中（不区分大小写）；优先级数字越小越优先；未命中归入“未分类”。保存后重新识别未人工指定品类的任务。"/>
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                <Button Content="新增规则" Style="{StaticResource SecondaryButton}" Click="AddRule_Click" Margin="0,0,8,0"/>
+                                <Button Content="删除选中规则" Style="{StaticResource SecondaryButton}" Click="DeleteSelectedRule_Click"/>
+                            </StackPanel>
+                            <DataGrid x:Name="RulesGrid" Height="190" IsReadOnly="False" CanUserAddRows="False"
+                                      RowHeight="36">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="品类" Width="180"
+                                                        Binding="{Binding Category, UpdateSourceTrigger=PropertyChanged}"
+                                                        ElementStyle="{StaticResource CellTextStyle}"
+                                                        EditingElementStyle="{StaticResource RuleEditTextBoxStyle}"/>
+                                    <DataGridTextColumn Header="关键词" Width="220"
+                                                        Binding="{Binding Keyword, UpdateSourceTrigger=PropertyChanged}"
+                                                        ElementStyle="{StaticResource CellTextStyle}"
+                                                        EditingElementStyle="{StaticResource RuleEditTextBoxStyle}"/>
+                                    <DataGridTextColumn Header="优先级" Width="90"
+                                                        Binding="{Binding PriorityText, UpdateSourceTrigger=PropertyChanged}"
+                                                        ElementStyle="{StaticResource CellTextStyle}"
+                                                        EditingElementStyle="{StaticResource RuleEditTextBoxStyle}"/>
+                                    <DataGridCheckBoxColumn Header="启用" Width="64"
+                                                            Binding="{Binding Enabled, UpdateSourceTrigger=PropertyChanged}"/>
+                                    <DataGridTemplateColumn Header="操作" Width="80">
+                                        <DataGridTemplateColumn.CellTemplate>
+                                            <DataTemplate>
+                                                <Button Content="删除" Style="{StaticResource DangerLinkButton}"
+                                                        Click="DeleteRule_Click"/>
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                            <controls:PaginationBar x:Name="RulesPager" HorizontalAlignment="Right" Margin="0,6,0,0"
+                                                    PageChanged="RulesPager_PageChanged"/>
+                        </StackPanel>
+                    </Expander>
+                </Border>
+
+                <Border Style="{StaticResource CardStyle}" Margin="0,0,0,12">
+                    <Expander IsExpanded="False">
+                        <Expander.Header>
+                            <TextBlock Text="高级：WPS 桥接、事件日志与诊断" FontSize="15" FontWeight="SemiBold"/>
+                        </Expander.Header>
+                        <StackPanel Margin="0,10,0,0">
+                            <Border Background="#F8FAFC" BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                                    CornerRadius="8" Padding="12,10" Margin="0,0,0,12">
+                                <StackPanel>
+                                    <TextBlock Text="WPS 模板识别桥接" FontWeight="SemiBold" FontSize="13.5"/>
+                                    <TextBlock x:Name="WpsBridgeStatusText" TextWrapping="Wrap" Margin="0,5,0,0"
+                                               Style="{StaticResource SubtitleStyle}"/>
+                                    <WrapPanel Margin="0,8,0,0">
+                                        <Button x:Name="RepairWpsBridgeButton" Content="安装 / 修复 WPS 桥接"
+                                                Style="{StaticResource SecondaryButton}" Click="RepairWpsBridge_Click"
+                                                Margin="0,0,8,6"/>
+                                        <Button x:Name="EnvironmentCheckButton" Content="运行环境检查 / 首次设置"
+                                                Style="{StaticResource SecondaryButton}" Click="EnvironmentCheck_Click"
+                                                Margin="0,0,8,6"/>
+                                    </WrapPanel>
+                                </StackPanel>
+                            </Border>
+
+                            <TextBlock Text="运行诊断与权限" FontSize="13.5" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="DiagnosticsText" TextWrapping="Wrap" LineHeight="21" FontSize="12.5"
+                                       Margin="0,8,0,8" Text="正在读取诊断信息…"/>
+                            <WrapPanel>
+                                <Button Content="刷新诊断" Style="{StaticResource SecondaryButton}" Click="RefreshDiagnostics_Click" Margin="0,0,8,6"/>
+                                <Button x:Name="EnableLogButton" Content="启用打印操作日志" Style="{StaticResource SecondaryButton}"
+                                        Click="EnableLog_Click" Margin="0,0,8,6"/>
+                                <Button Content="以管理员身份重新启动" Style="{StaticResource SecondaryButton}"
+                                        Click="RestartAdmin_Click" Margin="0,0,8,6"/>
+                            </WrapPanel>
+                            <TextBlock TextWrapping="Wrap" Style="{StaticResource SubtitleStyle}" Margin="0,2,0,12"
+                                       Text="打印操作日志默认关闭，启用需要管理员权限；未启用时仍可轮询打印队列，但无法补录轮询间隙中消失的任务。"/>
+
+                            <TextBlock Text="事件日志" FontSize="13.5" FontWeight="SemiBold"/>
+                            <WrapPanel Margin="0,10,0,6">
+                                <CheckBox x:Name="EventLogEnabledCheck" Content="启用打印服务事件日志兜底/校验"
+                                          Margin="0,0,22,8" VerticalAlignment="Center"/>
+                                <StackPanel Margin="0,0,18,6">
+                                    <TextBlock Text="轮询间隔（毫秒，1000–300000）" Style="{StaticResource SubtitleStyle}" Margin="0,0,0,4"/>
+                                    <TextBox x:Name="EventLogPollIntervalBox" Width="150"/>
+                                </StackPanel>
+                                <StackPanel Margin="0,0,18,6">
+                                    <TextBlock Text="首次/清空后回看分钟数（1–1440）" Style="{StaticResource SubtitleStyle}" Margin="0,0,0,4"/>
+                                    <TextBox x:Name="EventLogLookbackBox" Width="150"/>
+                                </StackPanel>
+                            </WrapPanel>
+                            <TextBlock Style="{StaticResource SubtitleStyle}" TextWrapping="Wrap" Margin="0,0,0,6"
+                                       Text="PrintService 事件 ID 与日志名（JSON）；默认值已在本机 Windows 10/11 核对，不同系统版本请按 README 验证后修改。"/>
+                            <TextBox x:Name="EventProfileBox" Height="180" AcceptsReturn="True" TextWrapping="NoWrap"
+                                     FontFamily="Consolas" FontSize="12.5" VerticalContentAlignment="Top"
+                                     VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"/>
+                            <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                <Button Content="恢复默认事件配置" Style="{StaticResource SecondaryButton}" Click="ResetEventProfile_Click"/>
+                            </StackPanel>
+                            <TextBlock Style="{StaticResource SubtitleStyle}" TextWrapping="Wrap" Margin="0,8,0,0"
+                                       Text="角色：完成 307、暂停 308、恢复 309、删除 310、正在删除 802、失败 372（Admin）。日志被清空时按时间窗口重新读取。"/>
+                        </StackPanel>
+                    </Expander>
+                </Border>
+
+                <Border Style="{StaticResource CardStyle}">
+                    <StackPanel>
+                        <TextBlock Text="关于" FontSize="15" FontWeight="SemiBold"/>
+                        <TextBlock TextWrapping="Wrap" Margin="0,8,0,0" LineHeight="21"
+                                   Text="标签打印记数 v1.8.0&#x0a;本地单机运行，数据保存在本机 SQLite。"/>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</UserControl>

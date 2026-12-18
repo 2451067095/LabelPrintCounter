@@ -1,0 +1,17 @@
+<UserControl x:Class="LabelPrintCounter.App.Controls.PaginationBar"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+        <TextBlock x:Name="SummaryText" Style="{StaticResource SubtitleStyle}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+        <ComboBox x:Name="PageSizeCombo" Width="92" MinHeight="28" Height="30" Padding="6,2"
+                  VerticalContentAlignment="Center" SelectionChanged="PageSizeCombo_SelectionChanged">
+            <ComboBoxItem Content="20 条/页" Tag="20"/>
+            <ComboBoxItem Content="50 条/页" Tag="50"/>
+            <ComboBoxItem Content="100 条/页" Tag="100"/>
+        </ComboBox>
+        <Button x:Name="PrevButton" Content="上一页" Style="{StaticResource SecondaryButton}"
+                MinHeight="28" Height="30" Padding="10,3" Margin="10,0,0,0" Click="Prev_Click"/>
+        <Button x:Name="NextButton" Content="下一页" Style="{StaticResource SecondaryButton}"
+                MinHeight="28" Height="30" Padding="10,3" Margin="6,0,0,0" Click="Next_Click"/>
+    </StackPanel>
+</UserControl>

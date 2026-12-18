@@ -1,0 +1,154 @@
+<Window x:Class="LabelPrintCounter.App.Views.FirstRunSetupWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="首次使用设置 · 标签打印记数"
+        Width="840" Height="720" MinWidth="760" MinHeight="560"
+        WindowStartupLocation="CenterOwner"
+        ShowInTaskbar="False"
+        Icon="pack://application:,,,/Assets/app.ico"
+        Foreground="{StaticResource TextPrimaryBrush}"
+        Background="{StaticResource AppBackgroundBrush}">
+    <Grid Margin="22,18,22,18">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <Grid Grid.Row="0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <Image Width="46" Height="46" Source="pack://application:,,,/Assets/logo-128.png"
+                   VerticalAlignment="Top" RenderOptions.BitmapScalingMode="HighQuality"/>
+            <StackPanel Grid.Column="1" Margin="12,0,0,0">
+                <TextBlock Text="运行环境检查" FontSize="20" FontWeight="Bold"/>
+                <TextBlock Style="{StaticResource SubtitleStyle}" TextWrapping="Wrap" Margin="0,4,0,0" LineHeight="19"
+                           Text="首次使用前，先确认 WPS / Microsoft Excel 模板识别、打印监控与打印日志设置。程序会自动安装内置桥接；WPS / Office 本身缺失时给出下载与配置引导。"/>
+            </StackPanel>
+        </Grid>
+
+        <ScrollViewer Grid.Row="1" Margin="0,12,0,0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Margin="0,0,4,6">
+
+                <Border Style="{StaticResource CardStyle}" Padding="14" Margin="0,0,0,10">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Ellipse x:Name="WpsDot" Width="10" Height="10" Fill="#94A3B8" VerticalAlignment="Top" Margin="0,5,10,0"/>
+                        <StackPanel Grid.Column="1">
+                            <TextBlock x:Name="WpsStatusText" Text="正在检查 WPS 标签识别…" FontSize="14" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="WpsDetailText" Style="{StaticResource SubtitleStyle}" TextWrapping="Wrap"
+                                       LineHeight="19" Margin="0,4,0,0"/>
+                            <WrapPanel Margin="0,8,0,0">
+                                <Button x:Name="WpsRepairButton" Content="安装 / 修复桥接" Style="{StaticResource SecondaryButton}"
+                                        Click="RepairBridge_Click" Margin="0,0,8,6"/>
+                                <Button x:Name="WpsLaunchButton" Content="启动 WPS" Style="{StaticResource SecondaryButton}"
+                                        Click="LaunchWps_Click" Margin="0,0,8,6"/>
+                                <Button x:Name="WpsDownloadButton" Content="下载 WPS" Style="{StaticResource SecondaryButton}"
+                                        Click="DownloadWps_Click" Margin="0,0,8,6"/>
+                            </WrapPanel>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <Border Style="{StaticResource CardStyle}" Padding="14" Margin="0,0,0,10">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Ellipse x:Name="ExcelDot" Width="10" Height="10" Fill="#94A3B8" VerticalAlignment="Top" Margin="0,5,10,0"/>
+                        <StackPanel Grid.Column="1">
+                            <TextBlock x:Name="ExcelStatusText" Text="正在检查 Microsoft Excel…" FontSize="14" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="ExcelDetailText" Style="{StaticResource SubtitleStyle}" TextWrapping="Wrap"
+                                       LineHeight="19" Margin="0,4,0,0"/>
+                            <WrapPanel Margin="0,8,0,0">
+                                <Button x:Name="ExcelDownloadButton" Content="下载 Office" Style="{StaticResource SecondaryButton}"
+                                        Click="DownloadOffice_Click" Margin="0,0,8,6"/>
+                            </WrapPanel>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <Border Style="{StaticResource CardStyle}" Padding="14" Margin="0,0,0,10">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Ellipse x:Name="PrinterDot" Width="10" Height="10" Fill="#94A3B8" VerticalAlignment="Top" Margin="0,5,10,0"/>
+                        <StackPanel Grid.Column="1">
+                            <TextBlock x:Name="PrinterStatusText" Text="正在检查打印队列…" FontSize="14" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="PrinterDetailText" Style="{StaticResource SubtitleStyle}" TextWrapping="Wrap"
+                                       LineHeight="19" Margin="0,4,0,0"/>
+                            <WrapPanel Margin="0,8,0,0">
+                                <Button Content="打开打印机设置" Style="{StaticResource SecondaryButton}"
+                                        Click="OpenPrinterSettings_Click" Margin="0,0,8,6"/>
+                            </WrapPanel>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <Border Style="{StaticResource CardStyle}" Padding="14" Margin="0,0,0,10">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Ellipse x:Name="LogDot" Width="10" Height="10" Fill="#94A3B8" VerticalAlignment="Top" Margin="0,5,10,0"/>
+                        <StackPanel Grid.Column="1">
+                            <TextBlock x:Name="LogStatusText" Text="正在检查打印操作日志…" FontSize="14" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="LogDetailText" Style="{StaticResource SubtitleStyle}" TextWrapping="Wrap"
+                                       LineHeight="19" Margin="0,4,0,0"/>
+                            <WrapPanel Margin="0,8,0,0">
+                                <Button x:Name="EnableLogButton" Content="启用打印操作日志" Style="{StaticResource SecondaryButton}"
+                                        Click="EnableLog_Click" Margin="0,0,8,6"/>
+                                <Button x:Name="EnablePolicyButton" Content="开启文档名策略" Style="{StaticResource SecondaryButton}"
+                                        Click="EnablePolicy_Click" Margin="0,0,8,6" Visibility="Collapsed"/>
+                                <Button x:Name="RestartAdminButton" Content="以管理员身份重新启动" Style="{StaticResource SecondaryButton}"
+                                        Click="RestartAdmin_Click" Margin="0,0,8,6"/>
+                            </WrapPanel>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <Border Style="{StaticResource CardStyle}" Padding="14" Margin="0,0,0,10">
+                    <StackPanel>
+                        <TextBlock Text="启动与缓存" FontSize="14" FontWeight="SemiBold"/>
+                        <TextBlock Style="{StaticResource SubtitleStyle}" TextWrapping="Wrap" Margin="0,4,0,8" LineHeight="19"
+                                   Text="建议勾选，首次配置完成后生效；之后仍可在“设置”中修改。"/>
+                        <WrapPanel>
+                            <CheckBox x:Name="AutoStartCheck" Content="开机自动启动本软件（推荐）" Margin="0,0,22,6"/>
+                            <CheckBox x:Name="AutoCleanCacheCheck" Content="自动清理缓存/日志（推荐）" Margin="0,0,22,6"/>
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
+
+                <TextBlock x:Name="SetupInfoText" Style="{StaticResource SubtitleStyle}" TextWrapping="Wrap" Margin="2,2,0,0"/>
+            </StackPanel>
+        </ScrollViewer>
+
+        <Grid Grid.Row="2" Margin="0,12,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="OverallStatusText" Style="{StaticResource SubtitleStyle}" VerticalAlignment="Center"
+                       TextWrapping="Wrap" Margin="0,0,12,0"/>
+            <StackPanel Grid.Column="1" Orientation="Horizontal">
+                <Button x:Name="LaterButton" Content="稍后处理" Style="{StaticResource LinkButton}"
+                        Click="Later_Click" Margin="0,0,10,0" VerticalAlignment="Center"/>
+                <Button x:Name="RecheckButton" Content="重新检测" Style="{StaticResource SecondaryButton}"
+                        Click="Recheck_Click" Margin="0,0,8,0"/>
+                <Button x:Name="OneClickButton" Content="一键配置并检查" Style="{StaticResource SecondaryButton}"
+                        Click="OneClick_Click" Margin="0,0,8,0"/>
+                <Button x:Name="CompleteButton" Content="完成并进入" Style="{StaticResource PrimaryButton}"
+                        Click="Complete_Click"/>
+            </StackPanel>
+        </Grid>
+    </Grid>
+</Window>

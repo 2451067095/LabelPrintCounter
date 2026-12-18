@@ -1,0 +1,229 @@
+using System.Text.Json.Serialization;
+
+namespace LabelPrintCounter.Core.Models;
+
+/// <summary>
+/// 标签打印记数的全部可配置项。整体以 JSON 存入 settings 表 app.settings 键。
+/// </summary>
+public sealed class AppSettings
+{
+    /// <summary>队列轮询间隔（毫秒），默认 200ms；可按现场性能在设置中调整（最低 100ms）。</summary>
+    public int PollIntervalMs { get; set; } = 200;
+    public bool MonitorAllPrinters { get; set; } = true;
+    public List<string> MonitoredPrinters { get; set; } = new();
+    public bool EventLogEnabled { get; set; } = true;
+    /// <summary>事件日志轮询间隔（毫秒），默认 1000ms，尽快补齐 307/372 证据。</summary>
+    public int EventLogPollIntervalMs { get; set; } = 1000;
+    public int EventLogLookbackMinutes { get; set; } = 10;
+    public EventLogProfile EventLog { get; set; } = new();
+    public string ExportDirectory { get; set; } = string.Empty;
+    public bool AutoStart { get; set; }
+    public bool MinimizeToTrayOnClose { get; set; } = true;
+    public bool MinimizeToTrayOnMinimize { get; set; }
+    public bool StartMinimized { get; set; }
+    /// <summary>首次关闭窗口时是否已询问过“最小化到托盘/退出程序”；false 时首次关闭会询问一次。</summary>
+    public bool CloseActionChosen { get; set; }
+    public bool NotificationsEnabled { get; set; } = true;
+    public int ReprintLookbackHours { get; set; } = 72;
+    /// <summary>首次运行环境检查是否已完成；false 时启动会显示环境检查向导。</summary>
+    public bool FirstRunCompleted { get; set; }
+    /// <summary>是否自动清理运行日志归档和单文件临时解压缓存（默认开启）。</summary>
+    public bool AutoCleanCacheEnabled { get; set; } = true;
+    /// <summary>自动清理保留天数，默认 7 天；历史版本中 0 表示关闭。</summary>
+    public int CacheRetentionDays { get; set; } = 7;
+    /// <summary>是否自动清理已勾选的业务数据范围（启动/每 6 小时）；与日志/缓存自动清理独立，默认开启但业务范围默认不勾选。</summary>
+    public bool AutoCleanBusinessEnabled { get; set; } = true;
+    /// <summary>清理业务数据前是否先备份数据库到 backups 目录（保留最近 5 份），默认开启。</summary>
+    public bool BackupBeforeCleanup { get; set; } = true;
+    /// <summary>是否自动/手动清理早于业务数据保留期的终态历史任务（统计分析随之减少）。默认关闭，避免误删历史。</summary>
+    public bool CleanHistoryEnabled { get; set; }
+    /// <summary>是否清理早于业务数据保留期的异常事件记录。默认关闭。</summary>
+    public bool CleanEventsEnabled { get; set; }
+    /// <summary>是否清理早于业务数据保留期的人工审核/修改记录。默认关闭。</summary>
+    public bool CleanAuditEnabled { get; set; }
+    /// <summary>业务数据保留天数，默认 180 天（1–3650）；仅在勾选对应清理范围时生效。</summary>
+    public int DataRetentionDays { get; set; } = 180;
+
+    public AppSettings Clone()
+    {
+        return new AppSettings
+        {
+            PollIntervalMs = PollIntervalMs,
+            MonitorAllPrinters = MonitorAllPrinters,
+            MonitoredPrinters = new List<string>(MonitoredPrinters ?? new List<string>()),
+            EventLogEnabled = EventLogEnabled,
+            EventLogPollIntervalMs = EventLogPollIntervalMs,
+            EventLogLookbackMinutes = EventLogLookbackMinutes,
+            EventLog = (EventLog ?? new EventLogProfile()).Clone(),
+            ExportDirectory = ExportDirectory,
+            AutoStart = AutoStart,
+            MinimizeToTrayOnClose = MinimizeToTrayOnClose,
+            MinimizeToTrayOnMinimize = MinimizeToTrayOnMinimize,
+            StartMinimized = StartMinimized,
+            CloseActionChosen = CloseActionChosen,
+            NotificationsEnabled = NotificationsEnabled,
+            ReprintLookbackHours = ReprintLookbackHours,
+            FirstRunCompleted = FirstRunCompleted,
+            AutoCleanCacheEnabled = AutoCleanCacheEnabled,
+            CacheRetentionDays = CacheRetentionDays,
+            AutoCleanBusinessEnabled = AutoCleanBusinessEnabled,
+            BackupBeforeCleanup = BackupBeforeCleanup,
+            CleanHistoryEnabled = CleanHistoryEnabled,
+            CleanEventsEnabled = CleanEventsEnabled,
+            CleanAuditEnabled = CleanAuditEnabled,
+            DataRetentionDays = DataRetentionDays,
+        };
+    }
+
+    public void Normalize()
+    {
+        PollIntervalMs = Math.Clamp(PollIntervalMs, 100, 60_000);
+        EventLogPollIntervalMs = Math.Clamp(EventLogPollIntervalMs, 1000, 300_000);
+        EventLogLookbackMinutes = Math.Clamp(EventLogLookbackMinutes, 1, 1440);
+        ReprintLookbackHours = Math.Clamp(ReprintLookbackHours, 1, 24 * 30);
+        if (CacheRetentionDays <= 0)
+        {
+            // 兼容 v1.0.1 的“0=关闭自动清理”设置：迁移为关闭开关、保留 7 天默认值。
+            AutoCleanCacheEnabled = false;
+            CacheRetentionDays = 7;
+        }
+        else
+        {
+            CacheRetentionDays = Math.Clamp(CacheRetentionDays, 1, 365);
+        }
+        DataRetentionDays = Math.Clamp(DataRetentionDays, 1, 3650);
+        MonitoredPrinters = (MonitoredPrinters ?? new List<string>())
+            .Where(p => !string.IsNullOrWhiteSpace(p))
+            .Select(p => p.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        EventLog ??= new EventLogProfile();
+        EventLog.Normalize();
+        ExportDirectory ??= string.Empty;
+    }
+}
+
+/// <summary>
+/// PrintService 日志事件 ID 配置。默认值已在 Windows 10/11 中文版的 PrintService
+/// 提供程序清单上核对；不同系统版本可能不同，设置页/README 说明了如何验证。
+/// </summary>
+public sealed class EventLogProfile
+{
+    public string OperationalLogName { get; set; } = "Microsoft-Windows-PrintService/Operational";
+    public string FailureLogName { get; set; } = "Microsoft-Windows-PrintService/Admin";
+    public List<int> CompletedEventIds { get; set; } = new() { 307 };
+    public List<int> PausedEventIds { get; set; } = new() { 308 };
+    public List<int> ResumedEventIds { get; set; } = new() { 309 };
+    public List<int> DeletedEventIds { get; set; } = new() { 310 };
+    public List<int> DeletingEventIds { get; set; } = new() { 802 };
+    public List<int> SpoolingEventIds { get; set; } = new() { 800 };
+    public List<int> PrintingEventIds { get; set; } = new() { 801 };
+    public List<int> RenderingEventIds { get; set; } = new() { 805 };
+    public List<int> FailedEventIds { get; set; } = new() { 372 };
+    public bool ReadFailureLog { get; set; } = true;
+
+    public EventLogProfile Clone()
+    {
+        return new EventLogProfile
+        {
+            OperationalLogName = OperationalLogName,
+            FailureLogName = FailureLogName,
+            CompletedEventIds = new List<int>(CompletedEventIds ?? new List<int>()),
+            PausedEventIds = new List<int>(PausedEventIds ?? new List<int>()),
+            ResumedEventIds = new List<int>(ResumedEventIds ?? new List<int>()),
+            DeletedEventIds = new List<int>(DeletedEventIds ?? new List<int>()),
+            DeletingEventIds = new List<int>(DeletingEventIds ?? new List<int>()),
+            SpoolingEventIds = new List<int>(SpoolingEventIds ?? new List<int>()),
+            PrintingEventIds = new List<int>(PrintingEventIds ?? new List<int>()),
+            RenderingEventIds = new List<int>(RenderingEventIds ?? new List<int>()),
+            FailedEventIds = new List<int>(FailedEventIds ?? new List<int>()),
+            ReadFailureLog = ReadFailureLog,
+        };
+    }
+
+    public void Normalize()
+    {
+        OperationalLogName = string.IsNullOrWhiteSpace(OperationalLogName)
+            ? "Microsoft-Windows-PrintService/Operational"
+            : OperationalLogName.Trim();
+        FailureLogName = string.IsNullOrWhiteSpace(FailureLogName)
+            ? "Microsoft-Windows-PrintService/Admin"
+            : FailureLogName.Trim();
+        CompletedEventIds = Clean(CompletedEventIds);
+        PausedEventIds = Clean(PausedEventIds);
+        ResumedEventIds = Clean(ResumedEventIds);
+        DeletedEventIds = Clean(DeletedEventIds);
+        DeletingEventIds = Clean(DeletingEventIds);
+        SpoolingEventIds = Clean(SpoolingEventIds);
+        PrintingEventIds = Clean(PrintingEventIds);
+        RenderingEventIds = Clean(RenderingEventIds);
+        FailedEventIds = Clean(FailedEventIds);
+    }
+
+    private static List<int> Clean(IEnumerable<int>? ids) =>
+        (ids ?? Array.Empty<int>()).Where(id => id > 0).Distinct().OrderBy(id => id).ToList();
+
+    /// <summary>返回日志名到“事件 ID → 角色”的映射，重复 ID 以先出现的角色为准。</summary>
+    [JsonIgnore]
+    public IReadOnlyDictionary<string, IReadOnlyDictionary<int, PrintLogEventRole>> Bindings
+    {
+        get
+        {
+            var operational = new Dictionary<int, PrintLogEventRole>();
+            Add(operational, CompletedEventIds, PrintLogEventRole.Completed);
+            Add(operational, PausedEventIds, PrintLogEventRole.Paused);
+            Add(operational, ResumedEventIds, PrintLogEventRole.Resumed);
+            Add(operational, DeletedEventIds, PrintLogEventRole.Deleted);
+            Add(operational, DeletingEventIds, PrintLogEventRole.Deleting);
+            Add(operational, SpoolingEventIds, PrintLogEventRole.Spooling);
+            Add(operational, PrintingEventIds, PrintLogEventRole.Printing);
+            Add(operational, RenderingEventIds, PrintLogEventRole.Rendering);
+
+            var admin = new Dictionary<int, PrintLogEventRole>();
+            if (ReadFailureLog)
+            {
+                Add(admin, FailedEventIds, PrintLogEventRole.Failed);
+            }
+
+            var result = new Dictionary<string, IReadOnlyDictionary<int, PrintLogEventRole>>(StringComparer.OrdinalIgnoreCase)
+            {
+                [OperationalLogName] = operational,
+            };
+            if (ReadFailureLog && !string.IsNullOrWhiteSpace(FailureLogName) &&
+                !string.Equals(FailureLogName, OperationalLogName, StringComparison.OrdinalIgnoreCase))
+            {
+                result[FailureLogName] = admin;
+            }
+
+            return result;
+        }
+    }
+
+    private static void Add(Dictionary<int, PrintLogEventRole> map, IEnumerable<int>? ids, PrintLogEventRole role)
+    {
+        foreach (var id in ids ?? Array.Empty<int>())
+        {
+            map.TryAdd(id, role);
+        }
+    }
+}
+
+public sealed class EventLogWatermark
+{
+    public string LogName { get; set; } = string.Empty;
+    public long LastRecordId { get; set; }
+    public DateTime? LastEventTimeUtc { get; set; }
+    public DateTime? LastCheckedAtUtc { get; set; }
+}
+
+public sealed class EventLogWatermarkState
+{
+    public Dictionary<string, EventLogWatermark> Logs { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+}
+
+public static class SettingsKeys
+{
+    public const string AppSettings = "app.settings";
+    public const string EventLogWatermarks = "eventlog.watermarks";
+    public const string PrinterSeedDone = "seed.printers.v1";
+}

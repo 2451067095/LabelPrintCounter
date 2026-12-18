@@ -1,0 +1,439 @@
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using LabelPrintCounter.Core.Abstractions;
+using LabelPrintCounter.Core.Engine;
+using LabelPrintCounter.Core.Models;
+using LabelPrintCounter.Windows.Interop;
+
+namespace LabelPrintCounter.Windows.Printing;
+
+/// <summary>
+/// Windows Print Spooler 采集器。使用 EnumPrinters（发现）、OpenPrinter + GetPrinter（实时状态）
+/// 与 EnumJobs(Level=2, JOB_INFO_2)（任务队列）。所有结构体/函数出处见 README。
+/// </summary>
+public sealed class WinSpoolPrinterCollector : IPrinterCollector
+{
+    public Task<PrinterCollectionResult> CollectAsync(PrinterScope scope, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        return Task.Run(() => CollectCore(scope, cancellationToken), cancellationToken);
+    }
+
+    public Task<PrinterCollectionResult> DiscoverAsync(CancellationToken cancellationToken)
+    {
+        return Task.Run(() => DiscoverCore(cancellationToken), cancellationToken);
+    }
+
+    private static PrinterCollectionResult DiscoverCore(CancellationToken cancellationToken)
+    {
+        var result = new PrinterCollectionResult { CollectedAtUtc = DateTime.UtcNow };
+        var all = EnumerateAllPrinters();
+        if (!all.Success)
+        {
+            result.SpoolerReachable = false;
+            result.ErrorCode = all.ErrorCode;
+            result.ErrorMessage = all.ErrorMessage;
+            return result;
+        }
+
+        result.DiscoveredPrinterCount = all.Printers.Count;
+        var defaultPrinter = GetDefaultPrinterName();
+        foreach (var info in all.Printers)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            result.Printers.Add(ToSnapshot(info, defaultPrinter, new List<PrintJobSnapshot>()));
+        }
+
+        return result;
+    }
+
+    private static PrinterCollectionResult CollectCore(PrinterScope scope, CancellationToken cancellationToken)
+    {
+        var result = new PrinterCollectionResult { CollectedAtUtc = DateTime.UtcNow };
+        var all = EnumerateAllPrinters();
+        if (!all.Success)
+        {
+            result.SpoolerReachable = false;
+            result.ErrorCode = all.ErrorCode;
+            result.ErrorMessage = all.ErrorMessage;
+            return result;
+        }
+
+        result.DiscoveredPrinterCount = all.Printers.Count;
+        var defaultPrinter = GetDefaultPrinterName();
+
+        List<PrinterBasicInfo> selected;
+        if (scope.MonitorAll)
+        {
+            selected = all.Printers;
+        }
+        else
+        {
+            selected = new List<PrinterBasicInfo>();
+            var byName = all.Printers
+                .GroupBy(p => JobIdentity.NormalizePrinter(p.PrinterName))
+                .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+            foreach (var requested in scope.PrinterNames
+                         .Where(n => !string.IsNullOrWhiteSpace(n))
+                         .Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                if (byName.TryGetValue(JobIdentity.NormalizePrinter(requested), out var info))
+                {
+                    selected.Add(info);
+                }
+                else
+                {
+                    result.Failures.Add(new CollectorFailure
+                    {
+                        PrinterName = requested,
+                        ErrorCode = NativeMethods.ErrorInvalidPrinterName,
+                        Message = "未找到该打印机（可能已删除、断开或当前用户不可见）。",
+                    });
+                }
+            }
+        }
+
+        foreach (var basic in selected)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            IntPtr handle = IntPtr.Zero;
+            try
+            {
+                if (!NativeMethods.OpenPrinter(basic.PrinterName, out handle, IntPtr.Zero))
+                {
+                    var error = Marshal.GetLastWin32Error();
+                    throw new Win32Exception(error);
+                }
+
+                var fresh = ReadPrinterInfo(handle);
+                var freshBasic = FromNative(fresh);
+                var printerName = string.IsNullOrWhiteSpace(freshBasic.PrinterName)
+                    ? basic.PrinterName
+                    : freshBasic.PrinterName;
+                var jobs = ReadJobs(handle, printerName, freshBasic.PortName);
+                result.Printers.Add(ToSnapshot(freshBasic, defaultPrinter, jobs));
+            }
+            catch (Win32Exception ex)
+            {
+                result.Failures.Add(new CollectorFailure
+                {
+                    PrinterName = basic.PrinterName,
+                    ErrorCode = ex.NativeErrorCode,
+                    Message = ex.Message,
+                });
+            }
+            finally
+            {
+                if (handle != IntPtr.Zero)
+                {
+                    NativeMethods.ClosePrinter(handle);
+                }
+            }
+        }
+
+        return result;
+    }
+
+    // ------------------------------------------------------------------
+    // P/Invoke 包装
+    // ------------------------------------------------------------------
+
+    private static PrinterEnumerationResult EnumerateAllPrinters()
+    {
+        const uint flags = NativeMethods.PrinterEnumLocal | NativeMethods.PrinterEnumConnections;
+        uint needed = 0;
+        uint returned = 0;
+        var ok = NativeMethods.EnumPrinters(flags, null, 2, IntPtr.Zero, 0, out needed, out returned);
+        if (!ok)
+        {
+            var error = Marshal.GetLastWin32Error();
+            if (error != NativeMethods.ErrorInsufficientBuffer || needed == 0)
+            {
+                return PrinterEnumerationResult.Failed(error);
+            }
+        }
+
+        if (needed == 0)
+        {
+            return PrinterEnumerationResult.Ok(new List<PrinterBasicInfo>());
+        }
+
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            var buffer = Marshal.AllocHGlobal((int)needed);
+            try
+            {
+                ok = NativeMethods.EnumPrinters(flags, null, 2, buffer, needed, out needed, out returned);
+                if (!ok)
+                {
+                    var error = Marshal.GetLastWin32Error();
+                    if (error == NativeMethods.ErrorInsufficientBuffer && attempt < 2 && needed > 0)
+                    {
+                        continue;
+                    }
+
+                    return PrinterEnumerationResult.Failed(error);
+                }
+
+                var list = new List<PrinterBasicInfo>((int)returned);
+                var size = Marshal.SizeOf<PRINTER_INFO_2W>();
+                for (var i = 0; i < returned; i++)
+                {
+                    var pointer = IntPtr.Add(buffer, checked((int)i * size));
+                    var info = Marshal.PtrToStructure<PRINTER_INFO_2W>(pointer);
+                    list.Add(FromNative(info));
+                }
+
+                return PrinterEnumerationResult.Ok(list);
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+
+        return PrinterEnumerationResult.Failed(NativeMethods.ErrorInsufficientBuffer);
+    }
+
+    private static PRINTER_INFO_2W ReadPrinterInfo(IntPtr hPrinter)
+    {
+        uint needed = 0;
+        var ok = NativeMethods.GetPrinter(hPrinter, 2, IntPtr.Zero, 0, out needed);
+        if (!ok)
+        {
+            var error = Marshal.GetLastWin32Error();
+            if (error != NativeMethods.ErrorInsufficientBuffer)
+            {
+                throw new Win32Exception(error);
+            }
+        }
+
+        if (needed == 0)
+        {
+            throw new Win32Exception(NativeMethods.ErrorInsufficientBuffer, "GetPrinter 未返回缓冲区大小。");
+        }
+
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            var buffer = Marshal.AllocHGlobal((int)needed);
+            try
+            {
+                ok = NativeMethods.GetPrinter(hPrinter, 2, buffer, needed, out needed);
+                if (!ok)
+                {
+                    var error = Marshal.GetLastWin32Error();
+                    if (error == NativeMethods.ErrorInsufficientBuffer && attempt < 2 && needed > 0)
+                    {
+                        continue;
+                    }
+
+                    throw new Win32Exception(error);
+                }
+
+                return Marshal.PtrToStructure<PRINTER_INFO_2W>(buffer);
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+
+        throw new Win32Exception(NativeMethods.ErrorInsufficientBuffer, "GetPrinter 缓冲区在重试后仍然不足。");
+    }
+
+    private static List<PrintJobSnapshot> ReadJobs(IntPtr hPrinter, string printerName, string portName)
+    {
+        uint needed = 0;
+        uint returned = 0;
+        var ok = NativeMethods.EnumJobs(hPrinter, 0, uint.MaxValue, 2, IntPtr.Zero, 0, out needed, out returned);
+        if (!ok)
+        {
+            var error = Marshal.GetLastWin32Error();
+            if (error != NativeMethods.ErrorInsufficientBuffer)
+            {
+                throw new Win32Exception(error);
+            }
+        }
+
+        if (needed == 0)
+        {
+            return new List<PrintJobSnapshot>();
+        }
+
+        for (var attempt = 0; attempt < 4; attempt++)
+        {
+            var buffer = Marshal.AllocHGlobal((int)needed);
+            try
+            {
+                ok = NativeMethods.EnumJobs(hPrinter, 0, uint.MaxValue, 2, buffer, needed, out needed, out returned);
+                if (!ok)
+                {
+                    var error = Marshal.GetLastWin32Error();
+                    if (error == NativeMethods.ErrorInsufficientBuffer && attempt < 3 && needed > 0)
+                    {
+                        continue;
+                    }
+
+                    throw new Win32Exception(error);
+                }
+
+                var jobs = new List<PrintJobSnapshot>((int)returned);
+                var size = Marshal.SizeOf<JOB_INFO_2W>();
+                for (var i = 0; i < returned; i++)
+                {
+                    var pointer = IntPtr.Add(buffer, checked((int)i * size));
+                    var info = Marshal.PtrToStructure<JOB_INFO_2W>(pointer);
+                    jobs.Add(ToJobSnapshot(info, printerName, portName));
+                }
+
+                return jobs;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+
+        throw new Win32Exception(NativeMethods.ErrorInsufficientBuffer, "EnumJobs 缓冲区在重试后仍然不足。");
+    }
+
+    private static string? GetDefaultPrinterName()
+    {
+        uint size = 0;
+        var ok = NativeMethods.GetDefaultPrinter(IntPtr.Zero, ref size);
+        if (!ok)
+        {
+            var error = Marshal.GetLastWin32Error();
+            if (error != NativeMethods.ErrorInsufficientBuffer || size == 0)
+            {
+                return null;
+            }
+        }
+
+        var buffer = Marshal.AllocHGlobal(checked((int)size * sizeof(char)));
+        try
+        {
+            uint length = size;
+            if (!NativeMethods.GetDefaultPrinter(buffer, ref length))
+            {
+                return null;
+            }
+
+            return Marshal.PtrToStringUni(buffer);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 结构体转换
+    // ------------------------------------------------------------------
+
+    private static PrinterBasicInfo FromNative(PRINTER_INFO_2W info) => new()
+    {
+        ServerName = info.pServerName ?? string.Empty,
+        PrinterName = info.pPrinterName ?? string.Empty,
+        PortName = info.pPortName ?? string.Empty,
+        DriverName = info.pDriverName ?? string.Empty,
+        Comment = info.pComment ?? string.Empty,
+        Location = info.pLocation ?? string.Empty,
+        Attributes = info.Attributes,
+        Status = info.Status,
+        JobCount = info.cJobs,
+    };
+
+    private static PrinterSnapshot ToSnapshot(
+        PrinterBasicInfo info,
+        string? defaultPrinter,
+        List<PrintJobSnapshot> jobs)
+    {
+        var isLocal = (info.Attributes & PrinterStatusFlags.AttributeLocal) != 0;
+        var isNetwork = (info.Attributes & PrinterStatusFlags.AttributeNetwork) != 0;
+        return new PrinterSnapshot
+        {
+            PrinterName = info.PrinterName,
+            ServerName = info.ServerName,
+            PortName = info.PortName,
+            DriverName = info.DriverName,
+            Comment = info.Comment,
+            StatusFlags = info.Status,
+            Attributes = info.Attributes,
+            IsDefault = !string.IsNullOrWhiteSpace(defaultPrinter) &&
+                        string.Equals(defaultPrinter.Trim(), info.PrinterName.Trim(), StringComparison.OrdinalIgnoreCase),
+            IsLocal = isLocal,
+            IsNetwork = isNetwork,
+            Jobs = jobs,
+        };
+    }
+
+    private static PrinterSnapshot ToSnapshot(
+        PRINTER_INFO_2W info,
+        string? defaultPrinter,
+        List<PrintJobSnapshot> jobs)
+    {
+        return ToSnapshot(FromNative(info), defaultPrinter, jobs);
+    }
+
+    private static PrintJobSnapshot ToJobSnapshot(JOB_INFO_2W info, string printerName, string portName)
+    {
+        return new PrintJobSnapshot
+        {
+            PrinterName = printerName,
+            JobId = checked((int)Math.Min(info.JobId, int.MaxValue)),
+            DocumentName = info.pDocument ?? string.Empty,
+            UserName = info.pUserName ?? string.Empty,
+            MachineName = info.pMachineName ?? string.Empty,
+            DataType = info.pDatatype ?? string.Empty,
+            PrintProcessor = info.pPrintProcessor ?? string.Empty,
+            DriverName = info.pDriverName ?? string.Empty,
+            PortName = portName ?? string.Empty,
+            StatusText = info.pStatus ?? string.Empty,
+            StatusFlags = info.Status,
+            TotalPages = (int)Math.Min(info.TotalPages, int.MaxValue),
+            PagesPrinted = (int)Math.Min(info.PagesPrinted, int.MaxValue),
+            Position = (int)Math.Min(info.Position, int.MaxValue),
+            SizeBytes = info.Size,
+            SubmittedAtUtc = info.Submitted.ToUtcOrNull(),
+        };
+    }
+
+    private sealed class PrinterBasicInfo
+    {
+        public string ServerName { get; init; } = string.Empty;
+        public string PrinterName { get; init; } = string.Empty;
+        public string PortName { get; init; } = string.Empty;
+        public string DriverName { get; init; } = string.Empty;
+        public string Comment { get; init; } = string.Empty;
+        public string Location { get; init; } = string.Empty;
+        public uint Status { get; init; }
+        public uint Attributes { get; init; }
+        public uint JobCount { get; init; }
+    }
+
+    private sealed class PrinterEnumerationResult
+    {
+        public bool Success { get; private init; }
+        public int ErrorCode { get; private init; }
+        public string ErrorMessage { get; private init; } = string.Empty;
+        public List<PrinterBasicInfo> Printers { get; private init; } = new();
+
+        public static PrinterEnumerationResult Ok(List<PrinterBasicInfo> printers) => new()
+        {
+            Success = true,
+            Printers = printers,
+        };
+
+        public static PrinterEnumerationResult Failed(int errorCode)
+        {
+            var message = new Win32Exception(errorCode).Message;
+            return new PrinterEnumerationResult
+            {
+                Success = false,
+                ErrorCode = errorCode,
+                ErrorMessage = string.IsNullOrWhiteSpace(message) ? $"Win32 错误 {errorCode}" : message,
+            };
+        }
+    }
+}

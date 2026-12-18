@@ -1,0 +1,127 @@
+<UserControl x:Class="LabelPrintCounter.App.Views.HistoryView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:LabelPrintCounter.App.Controls">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel>
+                <TextBlock Text="历史记录" Style="{StaticResource PageTitleStyle}"/>
+                <TextBlock Style="{StaticResource SubtitleStyle}" Margin="0,4,0,0"
+                           Text="可按品名、文档、状态与时间筛选；双击任务可修正。"/>
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
+                <Button Content="导出 CSV" Style="{StaticResource SecondaryButton}" Click="ExportCsv_Click" Margin="0,0,8,0"/>
+                <Button Content="导出 Excel" Style="{StaticResource SecondaryButton}" Click="ExportXlsx_Click"/>
+            </StackPanel>
+        </Grid>
+
+        <Border Grid.Row="1" Style="{StaticResource CardStyle}" Padding="12" Margin="0,12,0,10">
+            <StackPanel>
+                <WrapPanel Orientation="Horizontal">
+                    <TextBlock Text="品名 / 关键词" VerticalAlignment="Center" Margin="0,0,6,6" Foreground="{StaticResource TextSecondaryBrush}"/>
+                    <TextBox x:Name="SearchBox" Width="230" Margin="0,0,12,6" KeyDown="SearchBox_KeyDown"
+                             TextChanged="SearchBox_TextChanged"
+                             ToolTip="输入品名（标签模板）、文档名、打印机、用户、品类或 JobId；输入时自动查询，回车立即查询"/>
+                    <TextBlock Text="打印机" VerticalAlignment="Center" Margin="0,0,6,6" Foreground="{StaticResource TextSecondaryBrush}"/>
+                    <ComboBox x:Name="PrinterCombo" Width="190" Margin="0,0,12,6" SelectionChanged="Filter_SelectionChanged"/>
+                    <TextBlock Text="品类" VerticalAlignment="Center" Margin="0,0,6,6" Foreground="{StaticResource TextSecondaryBrush}"/>
+                    <ComboBox x:Name="CategoryCombo" Width="150" Margin="0,0,12,6" SelectionChanged="Filter_SelectionChanged"/>
+                    <TextBlock Text="状态" VerticalAlignment="Center" Margin="0,0,6,6" Foreground="{StaticResource TextSecondaryBrush}"/>
+                    <ComboBox x:Name="StatusCombo" Width="140" Margin="0,0,12,6" DisplayMemberPath="Label"
+                              SelectionChanged="Filter_SelectionChanged"/>
+                </WrapPanel>
+                <WrapPanel Orientation="Horizontal">
+                    <TextBlock Text="开始日期" VerticalAlignment="Center" Margin="0,0,6,6" Foreground="{StaticResource TextSecondaryBrush}"/>
+                    <DatePicker x:Name="FromDate" Width="125" Margin="0,0,12,6" SelectedDateFormat="Short"/>
+                    <TextBlock Text="结束日期" VerticalAlignment="Center" Margin="0,0,6,6" Foreground="{StaticResource TextSecondaryBrush}"/>
+                    <DatePicker x:Name="ToDate" Width="125" Margin="0,0,12,6" SelectedDateFormat="Short"/>
+                    <CheckBox x:Name="NeedsReviewCheck" Content="只看需确认" Margin="0,0,14,4" VerticalAlignment="Center"
+                              Checked="Filter_CheckChanged" Unchecked="Filter_CheckChanged"/>
+                    <CheckBox x:Name="IncludeActiveCheck" Content="含进行中" Margin="0,0,14,4" VerticalAlignment="Center"
+                              Checked="Filter_CheckChanged" Unchecked="Filter_CheckChanged"/>
+                    <Button Content="查询" Style="{StaticResource PrimaryButton}" Click="Query_Click" Margin="0,0,8,6"/>
+                    <Button Content="清空筛选" Style="{StaticResource SecondaryButton}" Click="ClearFilters_Click" Margin="0,0,8,6"/>
+                    <Button x:Name="EditButton" Content="修正 / 确认" Style="{StaticResource SecondaryButton}"
+                            Click="Edit_Click" Margin="0,0,8,6"/>
+                    <Button x:Name="AuditButton" Content="修改记录" Style="{StaticResource SecondaryButton}"
+                            Click="Audit_Click" Margin="0,0,8,6"/>
+                </WrapPanel>
+            </StackPanel>
+        </Border>
+
+        <DataGrid x:Name="HistoryGrid" Grid.Row="2"
+                  SelectionChanged="HistoryGrid_SelectionChanged"
+                  MouseDoubleClick="HistoryGrid_MouseDoubleClick"
+                  ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                  ScrollViewer.VerticalScrollBarVisibility="Auto">
+            <DataGrid.Columns>
+                <DataGridTextColumn Header="品类" Width="90" Binding="{Binding Category}"
+                                    ElementStyle="{StaticResource CellTextStyle}"/>
+                <DataGridTemplateColumn Header="标签模板 / 文档名" Width="2*" MinWidth="160" SortMemberPath="DocumentSort">
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <TextBlock Text="{Binding DocumentNameDisplay}" ToolTip="{Binding DocumentTooltip}"
+                                       Style="{StaticResource CellTextStyle}"/>
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+                <DataGridTemplateColumn Header="登记数量" Width="110" SortMemberPath="RegisteredQuantity">
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <TextBlock Text="{Binding QuantityText}" ToolTip="{Binding QuantityDetail}"
+                                       Style="{StaticResource CellTextStyle}"/>
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+                <DataGridTemplateColumn Header="状态" Width="122" SortMemberPath="StatusSort">
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <Border Background="{Binding StatusBackground}" CornerRadius="10" Padding="8,3"
+                                    HorizontalAlignment="Left" VerticalAlignment="Center" Margin="8,0">
+                                <TextBlock Text="{Binding StatusText}" Foreground="{Binding StatusForeground}"
+                                           FontWeight="SemiBold" FontSize="12"/>
+                            </Border>
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+                <DataGridTextColumn Header="开始时间" Width="142" Binding="{Binding StartedDisplay}"
+                                    SortMemberPath="FirstSeenSort" ElementStyle="{StaticResource CellTextStyle}"/>
+                <DataGridTextColumn Header="结束时间" Width="142" Binding="{Binding EndedDisplay}"
+                                    SortMemberPath="EndedSort" ElementStyle="{StaticResource CellTextStyle}"/>
+                <DataGridTemplateColumn Header="异常原因 / 说明" Width="2*" MinWidth="170" SortMemberPath="ErrorMessage">
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <TextBlock Text="{Binding ErrorMessageDisplay}" ToolTip="{Binding ErrorMessage}"
+                                       Style="{StaticResource CellTextStyle}"/>
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+                <DataGridTextColumn Header="补打（原 JobId）" Width="136" Binding="{Binding ReprintDisplay}"
+                                    ElementStyle="{StaticResource CellTextStyle}"/>
+            </DataGrid.Columns>
+        </DataGrid>
+
+        <Grid Grid.Row="3" Margin="2,8,2,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="FooterCountText" Style="{StaticResource SubtitleStyle}"/>
+            <controls:PaginationBar x:Name="HistoryPager" Grid.Column="1" Margin="12,0"
+                                    PageChanged="HistoryPager_PageChanged"/>
+            <TextBlock x:Name="FooterStatusText" Grid.Column="2" Style="{StaticResource SubtitleStyle}"/>
+        </Grid>
+    </Grid>
+</UserControl>

@@ -1,0 +1,100 @@
+<UserControl x:Class="LabelPrintCounter.App.Views.EventsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:LabelPrintCounter.App.Controls">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel>
+                <TextBlock Text="异常记录" Style="{StaticResource PageTitleStyle}"/>
+                <TextBlock Style="{StaticResource SubtitleStyle}" Margin="0,4,0,0"
+                           Text="缺纸、离线、错误、取消、补打等异常事件。"/>
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
+                <Button Content="导出 CSV" Style="{StaticResource SecondaryButton}" Click="ExportCsv_Click" Margin="0,0,8,0"/>
+                <Button Content="导出 Excel" Style="{StaticResource SecondaryButton}" Click="ExportXlsx_Click"/>
+            </StackPanel>
+        </Grid>
+
+        <Border Grid.Row="1" Style="{StaticResource CardStyle}" Padding="12" Margin="0,12,0,10">
+            <StackPanel>
+                <WrapPanel Orientation="Horizontal">
+                    <TextBlock Text="关键词" VerticalAlignment="Center" Margin="0,0,6,6" Foreground="{StaticResource TextSecondaryBrush}"/>
+                    <TextBox x:Name="SearchBox" Width="190" Margin="0,0,12,6" KeyDown="SearchBox_KeyDown"
+                             ToolTip="搜索文档名、打印机、错误描述或备注；按回车查询"/>
+                    <TextBlock Text="打印机" VerticalAlignment="Center" Margin="0,0,6,6" Foreground="{StaticResource TextSecondaryBrush}"/>
+                    <ComboBox x:Name="PrinterCombo" Width="190" Margin="0,0,12,6" SelectionChanged="Filter_SelectionChanged"/>
+                    <TextBlock Text="事件类型" VerticalAlignment="Center" Margin="0,0,6,6" Foreground="{StaticResource TextSecondaryBrush}"/>
+                    <ComboBox x:Name="EventTypeCombo" Width="160" Margin="0,0,12,6" DisplayMemberPath="Label"
+                              SelectionChanged="Filter_SelectionChanged"/>
+                </WrapPanel>
+                <WrapPanel Orientation="Horizontal">
+                    <TextBlock Text="开始日期" VerticalAlignment="Center" Margin="0,0,6,6" Foreground="{StaticResource TextSecondaryBrush}"/>
+                    <DatePicker x:Name="FromDate" Width="125" Margin="0,0,12,6" SelectedDateFormat="Short"/>
+                    <TextBlock Text="结束日期" VerticalAlignment="Center" Margin="0,0,6,6" Foreground="{StaticResource TextSecondaryBrush}"/>
+                    <DatePicker x:Name="ToDate" Width="125" Margin="0,0,12,6" SelectedDateFormat="Short"/>
+                    <CheckBox x:Name="OnlyAnomaliesCheck" Content="仅异常事件" IsChecked="True" Margin="0,0,14,4"
+                              VerticalAlignment="Center" Checked="Filter_CheckChanged" Unchecked="Filter_CheckChanged"/>
+                    <Button Content="查询" Style="{StaticResource PrimaryButton}" Click="Query_Click" Margin="0,0,8,6"/>
+                    <Button Content="清空筛选" Style="{StaticResource SecondaryButton}" Click="ClearFilters_Click" Margin="0,0,8,6"/>
+                </WrapPanel>
+            </StackPanel>
+        </Border>
+
+        <DataGrid x:Name="EventsGrid" Grid.Row="2"
+                  ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                  ScrollViewer.VerticalScrollBarVisibility="Auto">
+            <DataGrid.Columns>
+                <DataGridTextColumn Header="时间" Width="142" Binding="{Binding EventTimeDisplay}"
+                                    SortMemberPath="EventTimeSort" ElementStyle="{StaticResource CellTextStyle}"/>
+                <DataGridTextColumn Header="打印机" Width="136" Binding="{Binding PrinterName}"
+                                    ElementStyle="{StaticResource CellTextStyle}"/>
+                <DataGridTextColumn Header="文档名" Width="1.5*" MinWidth="140" Binding="{Binding DocumentNameDisplay}"
+                                    ElementStyle="{StaticResource CellTextStyle}"/>
+                <DataGridTextColumn Header="JobId" Width="64" Binding="{Binding JobIdDisplay}"
+                                    ElementStyle="{StaticResource CellTextStyle}"/>
+                <DataGridTemplateColumn Header="事件类型" Width="112">
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <Border Background="{Binding EventTypeBackground}" CornerRadius="10" Padding="8,3"
+                                    HorizontalAlignment="Left" VerticalAlignment="Center" Margin="8,0">
+                                <TextBlock Text="{Binding EventTypeText}" Foreground="{Binding EventTypeForeground}"
+                                           FontWeight="SemiBold" FontSize="12"/>
+                            </Border>
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+                <DataGridTextColumn Header="错误描述" Width="2.4*" MinWidth="220" Binding="{Binding ErrorDescriptionDisplay}"
+                                    ElementStyle="{StaticResource CellTextStyle}"/>
+                <DataGridTextColumn Header="页数" Width="60" Binding="{Binding PagesDisplay}"
+                                    ElementStyle="{StaticResource CellTextStyle}"/>
+                <DataGridTextColumn Header="来源" Width="92" Binding="{Binding SourceDisplay}"
+                                    ElementStyle="{StaticResource CellTextStyle}"/>
+                <DataGridTextColumn Header="备注" Width="1.4*" MinWidth="130" Binding="{Binding NotesDisplay}"
+                                    ElementStyle="{StaticResource CellTextStyle}"/>
+            </DataGrid.Columns>
+        </DataGrid>
+
+        <Grid Grid.Row="3" Margin="2,8,2,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="FooterCountText" Style="{StaticResource SubtitleStyle}"/>
+            <controls:PaginationBar x:Name="EventsPager" Grid.Column="1" Margin="12,0"
+                                    PageChanged="EventsPager_PageChanged"/>
+            <TextBlock x:Name="FooterStatusText" Grid.Column="2" Style="{StaticResource SubtitleStyle}"/>
+        </Grid>
+    </Grid>
+</UserControl>

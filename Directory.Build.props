@@ -1,0 +1,14 @@
+<Project>
+  <PropertyGroup>
+    <LangVersion>12.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Deterministic>true</Deterministic>
+    <Version>1.8.0</Version>
+    <Authors>深圳市顺嘉印刷有限公司</Authors>
+    <Company>深圳市顺嘉印刷有限公司</Company>
+    <Product>标签打印记数</Product>
+    <Copyright>Copyright © 2026 深圳市顺嘉印刷有限公司</Copyright>
+    <NeutralLanguage>zh-CN</NeutralLanguage>
+  </PropertyGroup>
+</Project>
