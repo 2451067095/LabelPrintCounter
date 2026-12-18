@@ -40,6 +40,8 @@ public sealed class PrintJobSnapshot
     public uint StatusFlags { get; set; }
     public int TotalPages { get; set; }
     public int PagesPrinted { get; set; }
+    /// <summary>打印任务 DEVMODE 中记录的份数（dmCopies）；驱动/应用未设置时为 1。</summary>
+    public int Copies { get; set; } = 1;
     public int Position { get; set; }
     public long SizeBytes { get; set; }
     public DateTime? SubmittedAtUtc { get; set; }
@@ -65,6 +67,10 @@ public sealed class PrintJobRecord
     public int TotalPages { get; set; }
     public int PagesPrinted { get; set; }
     public int PagesPrintedPeak { get; set; }
+    /// <summary>队列 DEVMODE 记录的打印份数（dmCopies，>=1）；仅内存跟踪，不持久化。</summary>
+    public int Copies { get; set; } = 1;
+    /// <summary>模板识别给出的每份预计页数（0=未知）；仅内存跟踪，用于判断份数是否已展开进 TotalPages。</summary>
+    public int TemplateExpectedPages { get; set; }
     public JobLifecycleState Status { get; set; }
     public bool IsTerminal { get; set; }
     public uint LastJobStatusFlags { get; set; }

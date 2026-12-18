@@ -40,6 +40,7 @@ public sealed partial class PrintMonitorService
     private AppSettings _settings;
     private IReadOnlyList<CategoryRule> _rules = Array.Empty<CategoryRule>();
     private bool _initialized;
+    private volatile bool _hasActiveJobs;
     private MonitorHealth _health = new();
 
     private List<EventLogHealth> _lastLogHealth = new();
@@ -102,6 +103,7 @@ public sealed partial class PrintMonitorService
             {
                 _active[job.Id] = job;
             }
+            _hasActiveJobs = _active.Count > 0;
 
             _printerStates.Clear();
             var printers = await _printers.GetAllAsync(cancellationToken).ConfigureAwait(false);
@@ -275,6 +277,7 @@ public sealed partial class PrintMonitorService
             _lastSuccessfulCycleUtc = _lastCycleAtUtc;
             _lastCycleError = _lastQueueError;
             _lastCycleNewEvents = newEvents;
+            _hasActiveJobs = _active.Count > 0;
             RebuildHealth(settings);
         }
         catch (OperationCanceledException)
@@ -289,9 +292,13 @@ public sealed partial class PrintMonitorService
         }
         finally
         {
+            _hasActiveJobs = _active.Count > 0;
             _gate.Release();
         }
     }
+
+    /// <summary>当前是否有活动任务；供宿主在有活动任务时缩短轮询间隔，尽量完整捕获 WPS 多份任务的页数变化。</summary>
+    public bool HasActiveJobs => _hasActiveJobs;
 
     public MonitorHealth GetHealthSnapshot()
     {
@@ -497,6 +504,7 @@ public sealed partial class PrintMonitorService
             TotalPages = Math.Max(0, snapshot.TotalPages),
             PagesPrinted = Math.Max(0, snapshot.PagesPrinted),
             PagesPrintedPeak = Math.Max(0, snapshot.PagesPrinted),
+            Copies = Math.Max(1, snapshot.Copies),
             Status = JobLifecycleState.Discovered,
             IsTerminal = false,
             LastJobStatusFlags = snapshot.StatusFlags,
@@ -599,6 +607,7 @@ public sealed partial class PrintMonitorService
         record.TotalPages = Math.Max(record.TotalPages, snapshot.TotalPages);
         record.PagesPrinted = Math.Max(record.PagesPrinted, snapshot.PagesPrinted);
         record.PagesPrintedPeak = Math.Max(record.PagesPrintedPeak, snapshot.PagesPrinted);
+        record.Copies = Math.Max(record.Copies, Math.Max(1, snapshot.Copies));
         record.JobSizeBytes = snapshot.SizeBytes;
         if (!string.IsNullOrWhiteSpace(snapshot.PortName))
         {
@@ -720,6 +729,7 @@ public sealed partial class PrintMonitorService
         record.TotalPages = Math.Max(record.TotalPages, snapshot.TotalPages);
         record.PagesPrinted = Math.Max(record.PagesPrinted, snapshot.PagesPrinted);
         record.PagesPrintedPeak = Math.Max(record.PagesPrintedPeak, snapshot.PagesPrinted);
+        record.Copies = Math.Max(record.Copies, Math.Max(1, snapshot.Copies));
         record.JobSizeBytes = Math.Max(record.JobSizeBytes, snapshot.SizeBytes);
         record.PortName = string.IsNullOrWhiteSpace(snapshot.PortName) ? record.PortName : snapshot.PortName;
         record.DriverName = string.IsNullOrWhiteSpace(snapshot.DriverName) ? record.DriverName : snapshot.DriverName;
@@ -848,12 +858,19 @@ public sealed partial class PrintMonitorService
             record.TemplateName = resolution.TemplateName;
         }
 
+        if (resolution.ExpectedPages is > 0)
+        {
+            record.TemplateExpectedPages = resolution.ExpectedPages.Value;
+        }
+
         if (record.TotalPages == 0 &&
             observedTotalPages == 0 &&
             observedPagesPrinted == 0 &&
             resolution.ExpectedPages is > 0)
         {
-            record.TotalPages = resolution.ExpectedPages.Value;
+            // 队列尚未报告页数；按模板页数兜底。若驱动把份数放在 DEVMODE（未展开页数），
+            // 这里先把“每份页数 × 份数”作为初始总页数，避免后续误判为 1 张。
+            record.TotalPages = resolution.ExpectedPages.Value * Math.Max(1, record.Copies);
         }
     }
 

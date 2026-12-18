@@ -112,7 +112,13 @@ public sealed class MonitorHostService
 
             // 轮询间隔按“开始到开始”计算：扣除本轮采集耗时，避免打印机多时实际周期被拉长；
             // 留出至少 50ms 让出 CPU/磁盘，防止慢采集时连续满载。
-            var targetInterval = Math.Clamp(_settingsAccessor().PollIntervalMs, 100, 60_000);
+            var configuredInterval = Math.Clamp(_settingsAccessor().PollIntervalMs, 100, 60_000);
+            // 有活动任务时自适应加快轮询：WPS 一次打印多份时页数会在短时间内快速更新并在结束后立刻从队列消失；
+            // 仅靠默认 200ms 间隔容易只采到初始 TotalPages=1（旧版曾出现 800 张只登记 1 张）。
+            // 队列空闲时仍按用户配置的间隔，避免无谓占用 CPU。
+            var targetInterval = _monitor.HasActiveJobs
+                ? Math.Min(configuredInterval, 60)
+                : configuredInterval;
             var elapsedMs = Environment.TickCount64 - cycleStartedAtMs;
             var delay = (int)Math.Clamp(targetInterval - elapsedMs, 50, 60_000);
             using var sleepCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

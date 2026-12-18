@@ -251,7 +251,7 @@
                     <StackPanel>
                         <TextBlock Text="关于" FontSize="15" FontWeight="SemiBold"/>
                         <TextBlock TextWrapping="Wrap" Margin="0,8,0,0" LineHeight="21"
-                                   Text="标签打印记数 v1.8.0&#x0a;本地单机运行，数据保存在本机 SQLite。"/>
+                                   Text="标签打印记数 v1.8.1&#x0a;本地单机运行，数据保存在本机 SQLite。"/>
                     </StackPanel>
                 </Border>
             </StackPanel>

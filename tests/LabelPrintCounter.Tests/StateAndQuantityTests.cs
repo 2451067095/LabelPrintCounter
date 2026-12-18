@@ -374,6 +374,49 @@ public sealed class StateAndQuantityTests
         Assert.False(EventKinds.IsAnomaly(PrintEventType.Started));
     }
 
+    [Fact]
+    public void ResolveQuantity_CopiesInDevMode_ExpandsWhenPagesNotExpanded()
+    {
+        // 某些驱动把 800 份放在 DEVMODE，队列只报告每份页数 1；登记数量应为 800。
+        var singlePage = Job(JobLifecycleState.Completed, total: 1, peak: 0);
+        singlePage.Copies = 800;
+        singlePage.TemplateExpectedPages = 1;
+        var single = PageCountResolver.ResolveFinal(JobLifecycleState.Completed, singlePage);
+        Assert.Equal(800, single.Quantity);
+        Assert.Equal(QuantityConfidence.Estimated, single.Confidence);
+
+        // 队列未报告任何页数，但 DEVMODE 明确 800 份：按每份 1 页兜底，不能登记为 0/1。
+        var noPages = Job(JobLifecycleState.Completed, total: 0, peak: 0);
+        noPages.Copies = 800;
+        var fallback = PageCountResolver.ResolveFinal(JobLifecycleState.Completed, noPages);
+        Assert.Equal(800, fallback.Quantity);
+
+        // 多页模板 × 份数：2 页 × 800 份。
+        var multiPage = Job(JobLifecycleState.Completed, total: 2, peak: 0);
+        multiPage.Copies = 800;
+        multiPage.TemplateExpectedPages = 2;
+        var multi = PageCountResolver.ResolveFinal(JobLifecycleState.Completed, multiPage);
+        Assert.Equal(1600, multi.Quantity);
+    }
+
+    [Fact]
+    public void ResolveQuantity_CopiesInDevMode_DoesNotDoubleCountExpandedPages()
+    {
+        // WPS 等应用已把 800 份展开为 TotalPages=800；即使 DEVMODE 仍保留 800，也不能再乘一次。
+        var expanded = Job(JobLifecycleState.Completed, total: 800, peak: 800);
+        expanded.Copies = 800;
+        expanded.TemplateExpectedPages = 1;
+        PageCountResolver.ApplyAutomatic(expanded, PageCountResolver.ResolveFinal(JobLifecycleState.Completed, expanded));
+        Assert.Equal(800, expanded.RegisteredQuantity);
+        Assert.Equal(QuantityConfidence.Estimated, expanded.QuantityConfidence);
+
+        // 未设置份数（WPS 常规路径：dmCopies=1，TotalPages 已展开）保持原行为。
+        var wps = Job(JobLifecycleState.Completed, total: 800, peak: 800);
+        PageCountResolver.ApplyAutomatic(wps, PageCountResolver.ResolveFinal(JobLifecycleState.Completed, wps));
+        Assert.Equal(800, wps.RegisteredQuantity);
+        Assert.Equal(QuantityConfidence.Confirmed, wps.QuantityConfidence);
+    }
+
     private static PrintJobRecord Job(
         JobLifecycleState state,
         int total,

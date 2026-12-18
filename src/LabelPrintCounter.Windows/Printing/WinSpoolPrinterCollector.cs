@@ -393,10 +393,40 @@ public sealed class WinSpoolPrinterCollector : IPrinterCollector
             StatusFlags = info.Status,
             TotalPages = (int)Math.Min(info.TotalPages, int.MaxValue),
             PagesPrinted = (int)Math.Min(info.PagesPrinted, int.MaxValue),
+            Copies = ReadJobCopies(info.pDevMode),
             Position = (int)Math.Min(info.Position, int.MaxValue),
             SizeBytes = info.Size,
             SubmittedAtUtc = info.Submitted.ToUtcOrNull(),
         };
+    }
+
+    /// <summary>
+    /// 从 JOB_INFO_2.pDevMode 读取 DEVMODEW.dmCopies（偏移：dmSize=68，dmCopies=86）。
+    /// 某些应用/驱动把“份数”放在 DEVMODE 而不是把副本展开成 TotalPages；此时队列页数只反映每份页数。
+    /// 读取必须谨慎：指针为空、dmSize 不合理或份数非法时一律回退为 1，避免误把单份任务放大。
+    /// </summary>
+    private static int ReadJobCopies(IntPtr devMode)
+    {
+        if (devMode == IntPtr.Zero)
+        {
+            return 1;
+        }
+
+        try
+        {
+            var dmSize = Marshal.ReadInt16(devMode, 68);
+            if (dmSize < 88 || dmSize > 8192)
+            {
+                return 1;
+            }
+
+            var copies = Marshal.ReadInt16(devMode, 86);
+            return copies is > 1 and <= 9999 ? copies : 1;
+        }
+        catch
+        {
+            return 1;
+        }
     }
 
     private sealed class PrinterBasicInfo

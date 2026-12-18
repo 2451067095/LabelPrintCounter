@@ -18,12 +18,13 @@ public static class PageCountResolver
     /// <summary>活动任务的临时登记数量（不修改 NeedsReview）。</summary>
     public static QuantityDecision ResolveProvisional(PrintJobRecord job)
     {
-        var peak = Math.Max(job.PagesPrinted, job.PagesPrintedPeak);
-        if (JobFinalizationResolver.HasPrintedOrCompleteFlag(job) && job.TotalPages > 0)
+        var rawPeak = Math.Max(job.PagesPrinted, job.PagesPrintedPeak);
+        var (total, peak, _) = ApplyCopies(job.TotalPages, rawPeak, job.Copies, job.TemplateExpectedPages);
+        if (JobFinalizationResolver.HasPrintedOrCompleteFlag(job) && total > 0)
         {
             return new QuantityDecision
             {
-                Quantity = job.TotalPages,
+                Quantity = total,
                 Source = QuantitySource.TotalPagesEstimate,
                 Confidence = QuantityConfidence.Pending,
             };
@@ -39,11 +40,11 @@ public static class PageCountResolver
             };
         }
 
-        if (job.TotalPages > 0)
+        if (total > 0)
         {
             return new QuantityDecision
             {
-                Quantity = job.TotalPages,
+                Quantity = total,
                 Source = QuantitySource.TotalPagesEstimate,
                 Confidence = QuantityConfidence.Pending,
             };
@@ -59,9 +60,15 @@ public static class PageCountResolver
 
     public static QuantityDecision ResolveFinal(JobLifecycleState finalStatus, PrintJobRecord job)
     {
-        var peak = Math.Max(job.PagesPrinted, job.PagesPrintedPeak);
-        var total = job.TotalPages;
+        var rawPeak = Math.Max(job.PagesPrinted, job.PagesPrintedPeak);
         var eventPages = job.EventLogPages.GetValueOrDefault();
+        var (total, peak, _) = ApplyCopies(job.TotalPages, rawPeak, job.Copies, job.TemplateExpectedPages);
+        if (total == 0 && peak == 0 && eventPages == 0 && job.Copies > 1)
+        {
+            // 完全没有页数信息，但 DEVMODE 明确记录了份数：按“每份 1 页”兜底，避免 800 份被登记为 0。
+            total = job.Copies;
+        }
+
         var directComplete = total > 0 && peak >= total && peak > 0;
         var completionFlag = JobFinalizationResolver.HasPrintedOrCompleteFlag(job);
 
@@ -236,6 +243,53 @@ public static class PageCountResolver
 
         job.RegisteredQuantity = Math.Max(0, decision.Quantity);
         job.QuantitySource = decision.Source;
-        job.QuantityConfidence = decision.Confidence;
+        // 份数来自 DEVMODE 推断时，即使页数对齐也按“估算”处理，提示可人工确认。
+        job.QuantityConfidence = job.Copies > 1 && decision.Confidence == QuantityConfidence.Confirmed
+            ? QuantityConfidence.Estimated
+            : decision.Confidence;
+    }
+
+    /// <summary>
+    /// 处理驱动未把份数展开进页数的情况：若 DEVMODE 份数 &gt; 1，且观察到的页数小于份数
+    /// （或有模板每份页数时不超过它），则按“每份页数 × 份数”估算。WPS 通常会把副本直接展开成
+    /// TotalPages（此时份数=1）；若驱动同时保留 dmCopies 且页数已展开，为避免重复放大，
+    /// 页数达到“份数 × 每份页数”时不再相乘。
+    /// </summary>
+    private static (int Total, int Peak, bool Applied) ApplyCopies(int total, int peak, int copies, int expectedPages)
+    {
+        copies = Math.Max(1, copies);
+        if (copies == 1)
+        {
+            return (total, peak, false);
+        }
+
+        var totalMultiplied = ShouldMultiplyCopies(total, copies, expectedPages);
+        var peakMultiplied = ShouldMultiplyCopies(peak, copies, expectedPages);
+        if (totalMultiplied)
+        {
+            total *= copies;
+        }
+
+        if (peakMultiplied)
+        {
+            peak *= copies;
+        }
+
+        return (total, peak, totalMultiplied || peakMultiplied);
+    }
+
+    private static bool ShouldMultiplyCopies(int value, int copies, int expectedPages)
+    {
+        if (value <= 0)
+        {
+            return false;
+        }
+
+        if (expectedPages > 0)
+        {
+            return value <= expectedPages && (long)value < (long)copies * expectedPages;
+        }
+
+        return value < copies;
     }
 }

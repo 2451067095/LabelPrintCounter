@@ -2,7 +2,7 @@
 
 ## 自动化测试
 
-当前共 **83** 项 xUnit 测试，由项目自带测试运行器执行（避免依赖受限电脑上的 VS 测试宿主）：
+当前共 **85** 项 xUnit 测试，由项目自带测试运行器执行（避免依赖受限电脑上的 VS 测试宿主）：
 
 ```powershell
 dotnet build LabelPrintCounter.sln -c Release --disable-build-servers -m:1
@@ -14,6 +14,7 @@ dotnet run --project tests\LabelPrintCounter.TestRunner\LabelPrintCounter.TestRu
 ## 覆盖范围（概要）
 
 - **状态机与数量规则**：正常完成、取消、缺纸恢复、离线/错误、任务消失、307 修订、缺页估算、JobId 复用、补打、重启恢复；1000/2500 大页数与 80% 完成回退。
+- **多份打印**：DEVMODE `dmCopies` 未展开时的份数×页数、无页数兜底、已展开副本不重复相乘；自适应轮询逻辑由手工 WPS 多份打印验证。
 - **事件日志**：补录间隙任务、失败原因、Admin/Operational 日志解析、权限提示；伪造日志源测试。
 - **模板与品类**：Excel 2016 窗口/多子表批次映射、模板页数兜底、WPS 桥接上下文、品类规则优先级与归一化；测试工作簿/子表均为合成名称。
 - **统计与导出**：过滤/分组/汇总、标签汇总、打印机筛选、CSV 公式注入防护、XLSX OpenXML 包校验。
@@ -32,6 +33,7 @@ dotnet run --project tests\LabelPrintCounter.TestRunner\LabelPrintCounter.TestRu
 6. 模板识别：真实 Excel 2016 与 WPS 各打印一次，核对模板/子表/页数；WPS 加载项首次信任与更新。
 7. 单文件：空目录首次解压、旧运行目录数据沿用、旧目录清理跳过 `data`、自启路径。
 8. 导出：CSV/Excel 中文字段、空值、公式注入防护。
+9. 多份打印：使用 WPS 对单页标签模板打印多份（如 3 份/800 份）到虚拟或测试打印机，核对登记数量与页数；观察队列页数更新与任务结束时刻。
 
 ## 测试数据卫生
 
