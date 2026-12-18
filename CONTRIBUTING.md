@@ -16,6 +16,7 @@ dotnet run --project tests\LabelPrintCounter.TestRunner\LabelPrintCounter.TestRu
 ```
 
 - 提交前确保构建 0 警告 0 错误、全部测试通过。
+- GitHub Actions 工作流示例位于 [`docs/ci.yml.example`](docs/ci.yml.example)；出于发布权限原因，公开仓库暂未直接启用 `.github/workflows/ci.yml`，维护者可在具备 `workflow` 权限时复制启用。
 - 测试使用临时目录与合成数据，不要引入真实客户/员工/打印机/工作簿名称。
 - 涉及数据库/清理/备份/权限/单实例/WPS 桥接的改动，请补充或更新对应测试，并在 PR 中说明手工验证步骤。
 - 涉及 UI 的改动请说明 DPI/分辨率（至少 1440×900 与 1920×1080）与键盘/焦点行为；不要破坏蓝底白字选中态与现有配色约定。
