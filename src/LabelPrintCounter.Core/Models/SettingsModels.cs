@@ -17,6 +17,18 @@ public sealed class AppSettings
     public int EventLogLookbackMinutes { get; set; } = 10;
     public EventLogProfile EventLog { get; set; } = new();
     public string ExportDirectory { get; set; } = string.Empty;
+    /// <summary>历史记录导出最近一次勾选的字段（空表示使用“标签名称+登记数量”推荐预设）。</summary>
+    public List<string> ExportJobFields { get; set; } = new();
+    /// <summary>异常事件导出最近一次勾选的字段（空表示使用“常用字段”预设）。</summary>
+    public List<string> ExportEventFields { get; set; } = new();
+    /// <summary>标签汇总导出/统计 Excel 标签工作表最近一次勾选的字段（空表示“标签名称+登记数量”）。</summary>
+    public List<string> ExportLabelFields { get; set; } = new();
+    /// <summary>品类统计 CSV 最近一次勾选的字段（空表示“品类+登记数量”）。</summary>
+    public List<string> ExportCategoryFields { get; set; } = new();
+    /// <summary>打印机统计 CSV 最近一次勾选的字段（空表示“打印机+登记数量”）。</summary>
+    public List<string> ExportPrinterFields { get; set; } = new();
+    /// <summary>统计 Excel 最近一次勾选的工作表（含 sheet: 前缀；空表示仅“标签/文档汇总”）。</summary>
+    public List<string> ExportStatisticsSheets { get; set; } = new();
     public bool AutoStart { get; set; }
     public bool MinimizeToTrayOnClose { get; set; } = true;
     public bool MinimizeToTrayOnMinimize { get; set; }
@@ -61,6 +73,12 @@ public sealed class AppSettings
             EventLogLookbackMinutes = EventLogLookbackMinutes,
             EventLog = (EventLog ?? new EventLogProfile()).Clone(),
             ExportDirectory = ExportDirectory,
+            ExportJobFields = new List<string>(ExportJobFields ?? new List<string>()),
+            ExportEventFields = new List<string>(ExportEventFields ?? new List<string>()),
+            ExportLabelFields = new List<string>(ExportLabelFields ?? new List<string>()),
+            ExportCategoryFields = new List<string>(ExportCategoryFields ?? new List<string>()),
+            ExportPrinterFields = new List<string>(ExportPrinterFields ?? new List<string>()),
+            ExportStatisticsSheets = new List<string>(ExportStatisticsSheets ?? new List<string>()),
             AutoStart = AutoStart,
             MinimizeToTrayOnClose = MinimizeToTrayOnClose,
             MinimizeToTrayOnMinimize = MinimizeToTrayOnMinimize,
@@ -106,7 +124,21 @@ public sealed class AppSettings
         EventLog ??= new EventLogProfile();
         EventLog.Normalize();
         ExportDirectory ??= string.Empty;
+        ExportJobFields = CleanExportKeys(ExportJobFields);
+        ExportEventFields = CleanExportKeys(ExportEventFields);
+        ExportLabelFields = CleanExportKeys(ExportLabelFields);
+        ExportCategoryFields = CleanExportKeys(ExportCategoryFields);
+        ExportPrinterFields = CleanExportKeys(ExportPrinterFields);
+        ExportStatisticsSheets = CleanExportKeys(ExportStatisticsSheets);
     }
+
+    private static List<string> CleanExportKeys(List<string>? keys) =>
+        (keys ?? new List<string>())
+            .Where(k => !string.IsNullOrWhiteSpace(k))
+            .Select(k => k.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(64)
+            .ToList();
 }
 
 /// <summary>

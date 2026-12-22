@@ -22,10 +22,14 @@
                            Text="仅统计终态任务，按首次发现时间归入范围；支持打印机筛选与标签汇总。"/>
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
-                <Button Content="导出 Excel" Style="{StaticResource SecondaryButton}" Click="ExportExcel_Click" Margin="0,0,8,0"/>
-                <Button Content="导出标签汇总 CSV" Style="{StaticResource SecondaryButton}" Click="ExportLabelCsv_Click" Margin="0,0,8,0"/>
-                <Button Content="导出品类 CSV" Style="{StaticResource SecondaryButton}" Click="ExportCategoryCsv_Click" Margin="0,0,8,0"/>
-                <Button Content="导出打印机 CSV" Style="{StaticResource SecondaryButton}" Click="ExportPrinterCsv_Click"/>
+                        <Button Content="导出 Excel" Style="{StaticResource SecondaryButton}" Click="ExportExcel_Click" Margin="0,0,8,0"
+                                ToolTip="先选择工作表与字段；默认仅导出标签汇总的“标签名称+登记数量”"/>
+                        <Button Content="导出标签汇总 CSV" Style="{StaticResource SecondaryButton}" Click="ExportLabelCsv_Click" Margin="0,0,8,0"
+                                ToolTip="先选择字段；默认仅标签名称与登记数量"/>
+                        <Button Content="导出品类 CSV" Style="{StaticResource SecondaryButton}" Click="ExportCategoryCsv_Click" Margin="0,0,8,0"
+                                ToolTip="先选择字段；默认品类与登记数量"/>
+                        <Button Content="导出打印机 CSV" Style="{StaticResource SecondaryButton}" Click="ExportPrinterCsv_Click"
+                                ToolTip="先选择字段；默认打印机与登记数量"/>
             </StackPanel>
         </Grid>
 
@@ -329,7 +333,7 @@
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
             <TextBlock Style="{StaticResource SubtitleStyle}" TextWrapping="Wrap"
-                       Text="统计口径：仅统计终态任务；范围按首次发现时间过滤，今日按本地自然日；打印机筛选对卡片、表格和导出生效。"/>
+                Text="统计口径：仅统计终态任务；范围按首次发现时间过滤，今日按本地自然日；打印机筛选对卡片、表格和导出生效；导出可自选工作表/字段，默认仅标签名称和登记数量。"/>
             <TextBlock x:Name="FooterStatusText" Grid.Column="1" Style="{StaticResource SubtitleStyle}" Margin="12,0,0,0"/>
         </Grid>
     </Grid>

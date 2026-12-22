@@ -21,8 +21,10 @@
                            Text="缺纸、离线、错误、取消、补打等异常事件。"/>
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
-                <Button Content="导出 CSV" Style="{StaticResource SecondaryButton}" Click="ExportCsv_Click" Margin="0,0,8,0"/>
-                <Button Content="导出 Excel" Style="{StaticResource SecondaryButton}" Click="ExportXlsx_Click"/>
+                        <Button Content="导出 CSV" Style="{StaticResource SecondaryButton}" Click="ExportCsv_Click" Margin="0,0,8,0"
+                                ToolTip="先选择要导出的事件字段；默认保留时间、文档、类型、错误与页数"/>
+                        <Button Content="导出 Excel" Style="{StaticResource SecondaryButton}" Click="ExportXlsx_Click"
+                                ToolTip="先选择要导出的事件字段；默认保留时间、文档、类型、错误与页数"/>
             </StackPanel>
         </Grid>
 

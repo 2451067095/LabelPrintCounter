@@ -3,7 +3,10 @@ using LabelPrintCounter.Core.Models;
 
 namespace LabelPrintCounter.Core.Export;
 
-/// <summary>历史记录、异常事件和统计结果的 CSV/Excel 导出。</summary>
+/// <summary>
+/// 历史记录、异常事件和统计结果的 CSV/Excel 导出。
+/// 支持按字段导出（不传字段时保持旧版完整导出）；默认预设与统计精简导出见 ExportFieldCatalog。
+/// </summary>
 public sealed class PrintExportService
 {
     private readonly TimeZoneInfo _timeZone;
@@ -13,97 +16,69 @@ public sealed class PrintExportService
         _timeZone = timeZone ?? TimeZoneInfo.Local;
     }
 
-    private static readonly IReadOnlyList<string> JobHeaders = new[]
+    public void ExportJobsCsv(string filePath, IEnumerable<PrintJobRecord> jobs, IReadOnlyList<string>? fieldKeys = null)
     {
-        "品类", "文档名", "标签模板", "打印机", "用户", "JobId", "总页数", "已打印页数", "登记数量",
-        "数量确认", "数量来源", "任务状态", "是否补打", "关联原任务记录ID", "需人工确认",
-        "开始时间", "结束时间", "异常说明", "来源", "备注",
-    };
-
-    private static readonly IReadOnlyList<string> EventHeaders = new[]
-    {
-        "事件时间", "打印机", "文档名", "JobId", "事件类型", "错误描述",
-        "页数", "来源", "备注", "是否异常",
-    };
-
-    private static readonly IReadOnlyList<string> CategoryHeaders = new[]
-    {
-        "品类", "任务数", "登记数量", "总页数", "完成数",
-    };
-
-    private static readonly IReadOnlyList<string> PrinterHeaders = new[]
-    {
-        "打印机", "任务数", "登记数量", "完成数", "取消数", "失败数", "未打印数", "部分打印数", "待确认数",
-    };
-
-    private static readonly IReadOnlyList<string> LabelHeaders = new[]
-    {
-        "标签/文档名", "任务数", "登记数量", "总页数", "完成数", "异常数", "最近打印时间",
-    };
-
-    public void ExportJobsCsv(string filePath, IEnumerable<PrintJobRecord> jobs)
-    {
-        var rows = jobs.Select(BuildJobRow).ToList();
-        CsvWriter.Write(filePath, JobHeaders, rows);
+        var keys = ExportFieldCatalog.Resolve(ExportFieldCatalog.JobOptions, fieldKeys, ExportFieldCatalog.JobLegacyKeys);
+        var rows = jobs.Select(job => BuildJobRow(job, keys)).ToList();
+        CsvWriter.Write(filePath, ExportFieldCatalog.Headers(ExportFieldCatalog.JobOptions, keys), rows);
     }
 
-    public void ExportJobsXlsx(string filePath, IEnumerable<PrintJobRecord> jobs)
+    public void ExportJobsXlsx(string filePath, IEnumerable<PrintJobRecord> jobs, IReadOnlyList<string>? fieldKeys = null)
     {
-        var rows = jobs.Select(BuildJobRow).ToList();
+        var keys = ExportFieldCatalog.Resolve(ExportFieldCatalog.JobOptions, fieldKeys, ExportFieldCatalog.JobLegacyKeys);
+        var rows = jobs.Select(job => BuildJobRow(job, keys)).ToList();
         SimpleXlsxWriter.Write(filePath, new[]
         {
-            new XlsxSheet { Name = "打印登记", Headers = JobHeaders, Rows = rows },
+            new XlsxSheet
+            {
+                Name = "打印登记",
+                Headers = ExportFieldCatalog.Headers(ExportFieldCatalog.JobOptions, keys),
+                Rows = rows,
+            },
         });
     }
 
-    public void ExportEventsCsv(string filePath, IEnumerable<PrintEventRecord> events)
+    public void ExportEventsCsv(string filePath, IEnumerable<PrintEventRecord> events, IReadOnlyList<string>? fieldKeys = null)
     {
-        var rows = events.Select(BuildEventRow).ToList();
-        CsvWriter.Write(filePath, EventHeaders, rows);
+        var keys = ExportFieldCatalog.Resolve(ExportFieldCatalog.EventOptions, fieldKeys, ExportFieldCatalog.EventLegacyKeys);
+        var rows = events.Select(evt => BuildEventRow(evt, keys)).ToList();
+        CsvWriter.Write(filePath, ExportFieldCatalog.Headers(ExportFieldCatalog.EventOptions, keys), rows);
     }
 
-    public void ExportEventsXlsx(string filePath, IEnumerable<PrintEventRecord> events)
+    public void ExportEventsXlsx(string filePath, IEnumerable<PrintEventRecord> events, IReadOnlyList<string>? fieldKeys = null)
     {
-        var rows = events.Select(BuildEventRow).ToList();
+        var keys = ExportFieldCatalog.Resolve(ExportFieldCatalog.EventOptions, fieldKeys, ExportFieldCatalog.EventLegacyKeys);
+        var rows = events.Select(evt => BuildEventRow(evt, keys)).ToList();
         SimpleXlsxWriter.Write(filePath, new[]
         {
-            new XlsxSheet { Name = "打印事件", Headers = EventHeaders, Rows = rows },
+            new XlsxSheet
+            {
+                Name = "打印事件",
+                Headers = ExportFieldCatalog.Headers(ExportFieldCatalog.EventOptions, keys),
+                Rows = rows,
+            },
         });
     }
 
-    public void ExportCategoryStatsCsv(string filePath, IEnumerable<CategoryStat> stats)
+    public void ExportCategoryStatsCsv(string filePath, IEnumerable<CategoryStat> stats, IReadOnlyList<string>? fieldKeys = null)
     {
-        var rows = stats
-            .Select(s => (IReadOnlyList<object?>)new object?[]
-            {
-                s.Category, s.JobCount, s.RegisteredQuantity, s.TotalPages, s.CompletedCount,
-            })
-            .ToList();
-        CsvWriter.Write(filePath, CategoryHeaders, rows);
+        var keys = ExportFieldCatalog.Resolve(ExportFieldCatalog.CategoryOptions, fieldKeys, ExportFieldCatalog.CategoryLegacyKeys);
+        var rows = stats.Select(s => BuildCategoryRow(s, keys)).ToList();
+        CsvWriter.Write(filePath, ExportFieldCatalog.Headers(ExportFieldCatalog.CategoryOptions, keys), rows);
     }
 
-    public void ExportPrinterStatsCsv(string filePath, IEnumerable<PrinterStat> stats)
+    public void ExportPrinterStatsCsv(string filePath, IEnumerable<PrinterStat> stats, IReadOnlyList<string>? fieldKeys = null)
     {
-        var rows = stats
-            .Select(s => (IReadOnlyList<object?>)new object?[]
-            {
-                s.PrinterName, s.JobCount, s.RegisteredQuantity, s.CompletedCount, s.CancelledCount,
-                s.FailedCount, s.NotPrintedCount, s.PartiallyPrintedCount, s.PendingConfirmationCount,
-            })
-            .ToList();
-        CsvWriter.Write(filePath, PrinterHeaders, rows);
+        var keys = ExportFieldCatalog.Resolve(ExportFieldCatalog.PrinterOptions, fieldKeys, ExportFieldCatalog.PrinterLegacyKeys);
+        var rows = stats.Select(s => BuildPrinterRow(s, keys)).ToList();
+        CsvWriter.Write(filePath, ExportFieldCatalog.Headers(ExportFieldCatalog.PrinterOptions, keys), rows);
     }
 
-    public void ExportLabelStatsCsv(string filePath, IEnumerable<LabelStat> stats)
+    public void ExportLabelStatsCsv(string filePath, IEnumerable<LabelStat> stats, IReadOnlyList<string>? fieldKeys = null)
     {
-        var rows = stats
-            .Select(s => (IReadOnlyList<object?>)new object?[]
-            {
-                s.LabelName, s.JobCount, s.RegisteredQuantity, s.TotalPages, s.CompletedCount,
-                s.AbnormalCount, FormatTime(s.LastPrintedAtUtc),
-            })
-            .ToList();
-        CsvWriter.Write(filePath, LabelHeaders, rows);
+        var keys = ExportFieldCatalog.Resolve(ExportFieldCatalog.LabelOptions, fieldKeys, ExportFieldCatalog.LabelLegacyKeys);
+        var rows = stats.Select(s => BuildLabelRow(s, keys)).ToList();
+        CsvWriter.Write(filePath, ExportFieldCatalog.Headers(ExportFieldCatalog.LabelOptions, keys), rows);
     }
 
     public void ExportStatisticsXlsx(
@@ -117,9 +92,91 @@ public sealed class PrintExportService
         IReadOnlyList<PrinterStat> printerStats,
         DateTime generatedAtUtc,
         IReadOnlyList<LabelStat>? labelStats = null,
-        string? printerFilterLabel = null)
+        string? printerFilterLabel = null,
+        IReadOnlyList<string>? sheetKeys = null,
+        IReadOnlyList<string>? labelFieldKeys = null)
     {
-        var overviewRows = new List<IReadOnlyList<object?>>
+        var legacy = sheetKeys is null || sheetKeys.Count == 0;
+        var requestedSheets = ExportFieldCatalog.ResolveStatisticsSheets(
+            sheetKeys,
+            legacy ? ExportFieldCatalog.StatisticsLegacySheets : ExportFieldCatalog.StatisticsDefaultSheets);
+
+        var overviewRows = BuildOverviewRows(rangeLabel, rangeStartLocal, rangeEndLocal,
+            rangeSummary, todaySummary, generatedAtUtc, printerFilterLabel);
+        var categoryRows = categoryStats.Select(s => BuildCategoryRow(s, ExportFieldCatalog.CategoryLegacyKeys)).ToList();
+        var printerRows = printerStats.Select(s => BuildPrinterRow(s, ExportFieldCatalog.PrinterLegacyKeys)).ToList();
+
+        var labelKeys = ExportFieldCatalog.Resolve(
+            ExportFieldCatalog.LabelOptions,
+            labelFieldKeys,
+            legacy ? ExportFieldCatalog.LabelLegacyKeys : ExportFieldCatalog.LabelDefaultKeys);
+        var labelRows = labelStats?
+            .Select(s => BuildLabelRow(s, labelKeys))
+            .ToList();
+
+        var sheets = new List<XlsxSheet>();
+        foreach (var sheetKey in requestedSheets)
+        {
+            switch (sheetKey)
+            {
+                case "overview":
+                    sheets.Add(new XlsxSheet
+                    {
+                        Name = "概览",
+                        Headers = new[] { "指标", "数值" },
+                        Rows = overviewRows,
+                    });
+                    break;
+                case "category":
+                    sheets.Add(new XlsxSheet
+                    {
+                        Name = "品类统计",
+                        Headers = ExportFieldCatalog.Headers(ExportFieldCatalog.CategoryOptions, ExportFieldCatalog.CategoryLegacyKeys),
+                        Rows = categoryRows,
+                    });
+                    break;
+                case "printer":
+                    sheets.Add(new XlsxSheet
+                    {
+                        Name = "打印机统计",
+                        Headers = ExportFieldCatalog.Headers(ExportFieldCatalog.PrinterOptions, ExportFieldCatalog.PrinterLegacyKeys),
+                        Rows = printerRows,
+                    });
+                    break;
+                case "label" when labelRows is not null:
+                    sheets.Add(new XlsxSheet
+                    {
+                        Name = "标签文档汇总",
+                        Headers = ExportFieldCatalog.Headers(ExportFieldCatalog.LabelOptions, labelKeys),
+                        Rows = labelRows,
+                    });
+                    break;
+            }
+        }
+
+        if (sheets.Count == 0)
+        {
+            sheets.Add(new XlsxSheet
+            {
+                Name = "概览",
+                Headers = new[] { "指标", "数值" },
+                Rows = overviewRows,
+            });
+        }
+
+        SimpleXlsxWriter.Write(filePath, sheets);
+    }
+
+    private List<IReadOnlyList<object?>> BuildOverviewRows(
+        string rangeLabel,
+        DateTime rangeStartLocal,
+        DateTime rangeEndLocal,
+        JobStatisticsSummary rangeSummary,
+        JobStatisticsSummary todaySummary,
+        DateTime generatedAtUtc,
+        string? printerFilterLabel)
+    {
+        return new List<IReadOnlyList<object?>>
         {
             new object?[] { "统计范围", rangeLabel },
             new object?[] { "范围开始", rangeStartLocal.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) },
@@ -140,84 +197,146 @@ public sealed class PrintExportService
             new object?[] { string.Empty, string.Empty },
             new object?[] { "今日打印数量", todaySummary.RegisteredQuantity },
             new object?[] { "今日任务数", todaySummary.JobCount },
-            new object?[] { "今日登记数量", todaySummary.RegisteredQuantity },
             new object?[] { "今日完成数", todaySummary.CompletedLikeCount },
             new object?[] { "今日异常数", todaySummary.AbnormalCount },
             new object?[] { "今日需人工确认", todaySummary.NeedsReviewCount },
         };
-
-        var categoryRows = categoryStats
-            .Select(s => (IReadOnlyList<object?>)new object?[]
-            {
-                s.Category, s.JobCount, s.RegisteredQuantity, s.TotalPages, s.CompletedCount,
-            })
-            .ToList();
-        var printerRows = printerStats
-            .Select(s => (IReadOnlyList<object?>)new object?[]
-            {
-                s.PrinterName, s.JobCount, s.RegisteredQuantity, s.CompletedCount, s.CancelledCount,
-                s.FailedCount, s.NotPrintedCount, s.PartiallyPrintedCount, s.PendingConfirmationCount,
-            })
-            .ToList();
-
-        var sheets = new List<XlsxSheet>
-        {
-            new XlsxSheet { Name = "概览", Headers = new[] { "指标", "数值" }, Rows = overviewRows },
-            new XlsxSheet { Name = "品类统计", Headers = CategoryHeaders, Rows = categoryRows },
-            new XlsxSheet { Name = "打印机统计", Headers = PrinterHeaders, Rows = printerRows },
-        };
-        if (labelStats is not null)
-        {
-            var labelRows = labelStats
-                .Select(s => (IReadOnlyList<object?>)new object?[]
-                {
-                    s.LabelName, s.JobCount, s.RegisteredQuantity, s.TotalPages, s.CompletedCount,
-                    s.AbnormalCount, FormatTime(s.LastPrintedAtUtc),
-                })
-                .ToList();
-            sheets.Add(new XlsxSheet { Name = "标签文档汇总", Headers = LabelHeaders, Rows = labelRows });
-        }
-
-        SimpleXlsxWriter.Write(filePath, sheets);
     }
 
-    private IReadOnlyList<object?> BuildJobRow(PrintJobRecord job) => new object?[]
+    private IReadOnlyList<object?> BuildJobRow(PrintJobRecord job, IReadOnlyList<string> keys)
     {
-        job.Category,
-        job.DocumentName,
-        job.TemplateName,
-        job.PrinterName,
-        job.UserName,
-        job.JobId,
-        job.TotalPages,
-        job.PagesPrintedPeak,
-        job.RegisteredQuantity,
-        DisplayText.QuantityConfidenceLabel(job.QuantityConfidence),
-        DisplayText.QuantitySourceLabel(job.QuantitySource),
-        DisplayText.State(job.Status),
-        job.IsReprint ? "是" : "否",
-        job.ReprintOfJobId,
-        job.NeedsReview ? "是" : "否",
-        FormatTime(job.FirstSeenUtc),
-        FormatTime(job.EndedAtUtc),
-        job.ErrorMessage,
-        DisplayText.JobRecordSourceLabel(job.Source),
-        job.Notes,
-    };
+        var row = new List<object?>(keys.Count);
+        foreach (var key in keys)
+        {
+            row.Add(key switch
+            {
+                "label" => LabelDisplayName(job),
+                "category" => job.Category,
+                "document" => job.DocumentName,
+                "template" => job.TemplateName,
+                "printer" => job.PrinterName,
+                "user" => job.UserName,
+                "machine" => job.MachineName,
+                "jobId" => job.JobId,
+                "totalPages" => job.TotalPages,
+                "pagesPrinted" => job.PagesPrintedPeak,
+                "copies" => job.Copies,
+                "expectedPages" => job.TemplateExpectedPages,
+                "quantity" => job.RegisteredQuantity,
+                "quantityConfidence" => DisplayText.QuantityConfidenceLabel(job.QuantityConfidence),
+                "quantitySource" => DisplayText.QuantitySourceLabel(job.QuantitySource),
+                "status" => DisplayText.State(job.Status),
+                "isReprint" => job.IsReprint ? "是" : "否",
+                "reprintOf" => job.ReprintOfJobId,
+                "needsReview" => job.NeedsReview ? "是" : "否",
+                "firstSeen" => FormatTime(job.FirstSeenUtc),
+                "endedAt" => FormatTime(job.EndedAtUtc),
+                "error" => job.ErrorMessage,
+                "source" => DisplayText.JobRecordSourceLabel(job.Source),
+                "notes" => job.Notes,
+                _ => string.Empty,
+            });
+        }
 
-    private IReadOnlyList<object?> BuildEventRow(PrintEventRecord evt) => new object?[]
+        return row;
+    }
+
+    private IReadOnlyList<object?> BuildEventRow(PrintEventRecord evt, IReadOnlyList<string> keys)
     {
-        FormatTime(evt.EventTimeUtc),
-        evt.PrinterName,
-        evt.DocumentName,
-        evt.JobId,
-        DisplayText.EventType(evt.EventType),
-        evt.ErrorDescription,
-        evt.Pages,
-        DisplayText.EventSourceLabel(evt.Source),
-        evt.Notes,
-        evt.IsAnomaly ? "是" : "否",
-    };
+        var row = new List<object?>(keys.Count);
+        foreach (var key in keys)
+        {
+            row.Add(key switch
+            {
+                "time" => FormatTime(evt.EventTimeUtc),
+                "printer" => evt.PrinterName,
+                "document" => evt.DocumentName,
+                "jobId" => evt.JobId,
+                "eventType" => DisplayText.EventType(evt.EventType),
+                "error" => evt.ErrorDescription,
+                "pages" => evt.Pages,
+                "source" => DisplayText.EventSourceLabel(evt.Source),
+                "notes" => evt.Notes,
+                "anomaly" => evt.IsAnomaly ? "是" : "否",
+                _ => string.Empty,
+            });
+        }
+
+        return row;
+    }
+
+    private IReadOnlyList<object?> BuildCategoryRow(CategoryStat stat, IReadOnlyList<string> keys)
+    {
+        var row = new List<object?>(keys.Count);
+        foreach (var key in keys)
+        {
+            row.Add(key switch
+            {
+                "category" => stat.Category,
+                "jobCount" => stat.JobCount,
+                "quantity" => stat.RegisteredQuantity,
+                "totalPages" => stat.TotalPages,
+                "completed" => stat.CompletedCount,
+                _ => string.Empty,
+            });
+        }
+
+        return row;
+    }
+
+    private IReadOnlyList<object?> BuildPrinterRow(PrinterStat stat, IReadOnlyList<string> keys)
+    {
+        var row = new List<object?>(keys.Count);
+        foreach (var key in keys)
+        {
+            row.Add(key switch
+            {
+                "printer" => stat.PrinterName,
+                "jobCount" => stat.JobCount,
+                "quantity" => stat.RegisteredQuantity,
+                "completed" => stat.CompletedCount,
+                "cancelled" => stat.CancelledCount,
+                "failed" => stat.FailedCount,
+                "notPrinted" => stat.NotPrintedCount,
+                "partial" => stat.PartiallyPrintedCount,
+                "pending" => stat.PendingConfirmationCount,
+                _ => string.Empty,
+            });
+        }
+
+        return row;
+    }
+
+    private IReadOnlyList<object?> BuildLabelRow(LabelStat stat, IReadOnlyList<string> keys)
+    {
+        var row = new List<object?>(keys.Count);
+        foreach (var key in keys)
+        {
+            row.Add(key switch
+            {
+                "label" => stat.LabelName,
+                "jobCount" => stat.JobCount,
+                "quantity" => stat.RegisteredQuantity,
+                "totalPages" => stat.TotalPages,
+                "completed" => stat.CompletedCount,
+                "abnormal" => stat.AbnormalCount,
+                "lastPrinted" => FormatTime(stat.LastPrintedAtUtc),
+                _ => string.Empty,
+            });
+        }
+
+        return row;
+    }
+
+    private static string LabelDisplayName(PrintJobRecord job)
+    {
+        if (!string.IsNullOrWhiteSpace(job.TemplateName))
+        {
+            return job.TemplateName;
+        }
+
+        return string.IsNullOrWhiteSpace(job.DocumentName) ? "（未命名文档）" : job.DocumentName;
+    }
 
     private string FormatTime(DateTime? utc)
     {

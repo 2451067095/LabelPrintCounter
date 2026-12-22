@@ -1,0 +1,56 @@
+<Window x:Class="LabelPrintCounter.App.Views.ExportOptionsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="导出设置"
+        Width="780" Height="700" MinWidth="640" MinHeight="480"
+        WindowStartupLocation="CenterOwner"
+        ResizeMode="CanResize"
+        ShowInTaskbar="False"
+        Background="{StaticResource AppBackgroundBrush}"
+        Foreground="{StaticResource TextPrimaryBrush}"
+        Icon="pack://application:,,,/Assets/app.ico">
+    <Border Margin="16" Style="{StaticResource CardStyle}" Padding="20">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+
+            <TextBlock x:Name="TitleText" FontSize="18" FontWeight="Bold"/>
+            <TextBlock x:Name="DescriptionText" Grid.Row="1" Style="{StaticResource SubtitleStyle}"
+                       TextWrapping="Wrap" LineHeight="20" Margin="0,8,0,12"/>
+
+            <StackPanel Grid.Row="2" Margin="0,0,0,8">
+                <TextBlock Text="快速预设" FontSize="13.5" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                <WrapPanel x:Name="PresetPanel"/>
+            </StackPanel>
+
+            <ScrollViewer Grid.Row="3" VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled"
+                          BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                          Background="{StaticResource SurfaceBrush}" Padding="12,8"
+                          Margin="0,0,0,10">
+                <StackPanel x:Name="GroupsPanel"/>
+            </ScrollViewer>
+
+            <TextBlock x:Name="HintText" Grid.Row="4" Style="{StaticResource SubtitleStyle}"
+                       TextWrapping="Wrap" LineHeight="19" Margin="0,0,0,12"/>
+
+            <Grid Grid.Row="5">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Left">
+                    <Button Content="全选" Style="{StaticResource SecondaryButton}" Click="SelectAll_Click" Margin="0,0,8,0"/>
+                    <Button Content="清空" Style="{StaticResource SecondaryButton}" Click="Clear_Click"/>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Button x:Name="OkButton" Content="下一步：选择保存位置" Style="{StaticResource PrimaryButton}"
+                            Click="Ok_Click" Margin="0,0,8,0"/>
+                    <Button Content="取消" Style="{StaticResource SecondaryButton}" IsCancel="True"/>
+                </StackPanel>
+            </Grid>
+        </Grid>
+    </Border>
+</Window>

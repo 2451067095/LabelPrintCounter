@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using LabelPrintCounter.App.Services;
 using LabelPrintCounter.App.ViewModels;
+using LabelPrintCounter.Core.Export;
 using LabelPrintCounter.Core.Models;
 
 namespace LabelPrintCounter.App.Views;
@@ -264,6 +265,20 @@ public partial class EventsView : UserControl, IRefreshableView
                 return;
             }
 
+            var selectedFields = ExportOptionsWindow.Show(
+                Window.GetWindow(this),
+                asXlsx ? "导出异常记录（Excel）" : "导出异常记录（CSV）",
+                "勾选要导出的列。默认保留事件时间、文档、类型、错误描述与页数；打印机、JobId 等可按需添加。",
+                ExportFieldCatalog.EventOptions,
+                ExportFieldCatalog.EventPresets,
+                _services.Settings.ExportEventFields);
+            if (selectedFields is null)
+            {
+                return;
+            }
+
+            await SaveExportSelectionAsync(settings => settings.ExportEventFields = selectedFields.ToList());
+
             var extension = asXlsx ? "xlsx" : "csv";
             var filePath = FileDialogHelper.Save(
                 Window.GetWindow(this),
@@ -278,11 +293,11 @@ public partial class EventsView : UserControl, IRefreshableView
 
             if (asXlsx)
             {
-                _services.Exporter.ExportEventsXlsx(filePath, events);
+                _services.Exporter.ExportEventsXlsx(filePath, events, selectedFields);
             }
             else
             {
-                _services.Exporter.ExportEventsCsv(filePath, events);
+                _services.Exporter.ExportEventsCsv(filePath, events, selectedFields);
             }
 
             FooterStatusText.Text = $"已导出 {events.Count} 条：{System.IO.Path.GetFileName(filePath)}";
@@ -294,6 +309,18 @@ public partial class EventsView : UserControl, IRefreshableView
             _services.Logger.Error("导出异常记录失败", ex);
             ViewMessage.Show(Window.GetWindow(this), "导出失败：" + ex.Message, "标签打印记数",
                 MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private async Task SaveExportSelectionAsync(Action<AppSettings> apply)
+    {
+        try
+        {
+            await _services.SaveExportPreferencesAsync(apply, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            _services.Logger.Error("保存导出字段选择失败", ex);
         }
     }
 }

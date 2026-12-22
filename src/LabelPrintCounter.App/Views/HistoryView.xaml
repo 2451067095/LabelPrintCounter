@@ -21,8 +21,10 @@
                            Text="可按品名、文档、状态与时间筛选；双击任务可修正。"/>
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
-                <Button Content="导出 CSV" Style="{StaticResource SecondaryButton}" Click="ExportCsv_Click" Margin="0,0,8,0"/>
-                <Button Content="导出 Excel" Style="{StaticResource SecondaryButton}" Click="ExportXlsx_Click"/>
+                        <Button Content="导出 CSV" Style="{StaticResource SecondaryButton}" Click="ExportCsv_Click" Margin="0,0,8,0"
+                                ToolTip="先选择要导出的字段；默认仅标签名称和登记数量，可勾选 JobId/打印机等"/>
+                        <Button Content="导出 Excel" Style="{StaticResource SecondaryButton}" Click="ExportXlsx_Click"
+                                ToolTip="先选择要导出的字段；默认仅标签名称和登记数量，可勾选 JobId/打印机等"/>
             </StackPanel>
         </Grid>
 

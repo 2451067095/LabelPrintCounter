@@ -5,6 +5,7 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using LabelPrintCounter.App.Services;
 using LabelPrintCounter.App.ViewModels;
+using LabelPrintCounter.Core.Export;
 using LabelPrintCounter.Core.Models;
 
 namespace LabelPrintCounter.App.Views;
@@ -457,6 +458,20 @@ public partial class HistoryView : UserControl, IRefreshableView
                 return;
             }
 
+            var selectedFields = ExportOptionsWindow.Show(
+                Window.GetWindow(this),
+                asXlsx ? "导出历史记录（Excel）" : "导出历史记录（CSV）",
+                "勾选要导出的列。默认只导出“标签名称 + 登记数量”；JobId、打印机、用户等可按需添加。",
+                ExportFieldCatalog.JobOptions,
+                ExportFieldCatalog.JobPresets,
+                _services.Settings.ExportJobFields);
+            if (selectedFields is null)
+            {
+                return;
+            }
+
+            await SaveExportSelectionAsync(settings => settings.ExportJobFields = selectedFields.ToList());
+
             var extension = asXlsx ? "xlsx" : "csv";
             var filePath = FileDialogHelper.Save(
                 Window.GetWindow(this),
@@ -471,11 +486,11 @@ public partial class HistoryView : UserControl, IRefreshableView
 
             if (asXlsx)
             {
-                await Task.Run(() => _services.Exporter.ExportJobsXlsx(filePath, jobs));
+                await Task.Run(() => _services.Exporter.ExportJobsXlsx(filePath, jobs, selectedFields));
             }
             else
             {
-                await Task.Run(() => _services.Exporter.ExportJobsCsv(filePath, jobs));
+                await Task.Run(() => _services.Exporter.ExportJobsCsv(filePath, jobs, selectedFields));
             }
 
             FooterStatusText.Text = $"已导出 {jobs.Count} 条：{System.IO.Path.GetFileName(filePath)}";
@@ -487,6 +502,18 @@ public partial class HistoryView : UserControl, IRefreshableView
             _services.Logger.Error("导出历史记录失败", ex);
             ViewMessage.Show(Window.GetWindow(this), "导出失败：" + ex.Message, "标签打印记数",
                 MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private async Task SaveExportSelectionAsync(Action<AppSettings> apply)
+    {
+        try
+        {
+            await _services.SaveExportPreferencesAsync(apply, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            _services.Logger.Error("保存导出字段选择失败", ex);
         }
     }
 

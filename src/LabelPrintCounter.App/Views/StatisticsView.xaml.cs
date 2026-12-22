@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
 using LabelPrintCounter.App.Services;
+using LabelPrintCounter.Core.Export;
 using LabelPrintCounter.Core.Models;
 
 namespace LabelPrintCounter.App.Views;
@@ -826,7 +827,7 @@ public partial class StatisticsView : UserControl, IRefreshableView
         }
     }
 
-    private void ExportExcel_Click(object sender, RoutedEventArgs e)
+    private async void ExportExcel_Click(object sender, RoutedEventArgs e)
     {
         if (!EnsureLoaded())
         {
@@ -835,6 +836,66 @@ public partial class StatisticsView : UserControl, IRefreshableView
 
         try
         {
+            var initial = new List<string>();
+            initial.AddRange(_services.Settings.ExportStatisticsSheets.Count > 0
+                ? _services.Settings.ExportStatisticsSheets
+                : ExportFieldCatalog.StatisticsDefaultSheets);
+            initial.AddRange(_services.Settings.ExportLabelFields.Count > 0
+                ? _services.Settings.ExportLabelFields
+                : ExportFieldCatalog.LabelDefaultKeys);
+
+            var options = ExportFieldCatalog.StatisticsSheetOptions
+                .Concat(ExportFieldCatalog.LabelOptions)
+                .ToList();
+            var selected = ExportOptionsWindow.Show(
+                Window.GetWindow(this),
+                "导出统计（Excel）",
+                "默认只导出“标签/文档汇总”工作表，并且只含“标签/文档名 + 登记数量”两列，打开即可核对；需要完整报表时再勾选其它工作表或字段。",
+                options,
+                ExportFieldCatalog.StatisticsPresets,
+                initial,
+                keys =>
+                {
+                    var sheets = keys.Where(k => k.StartsWith(ExportFieldCatalog.SheetPrefix, StringComparison.OrdinalIgnoreCase)).ToList();
+                    if (sheets.Count == 0)
+                    {
+                        return "请至少勾选一个工作表。";
+                    }
+
+                    if (sheets.Contains(ExportFieldCatalog.SheetLabel, StringComparer.OrdinalIgnoreCase)
+                        && !keys.Any(k => !k.StartsWith(ExportFieldCatalog.SheetPrefix, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        return "已勾选“标签/文档汇总”，请至少勾选一个标签汇总字段。";
+                    }
+
+                    if (sheets.Contains(ExportFieldCatalog.SheetLabel, StringComparer.OrdinalIgnoreCase) && _labels.Count == 0)
+                    {
+                        return "当前范围没有标签/文档汇总数据；请取消“标签/文档汇总”或调整筛选后再导出。";
+                    }
+
+                    return null;
+                },
+                "工作表与标签字段都会记住；下次导出沿用。");
+            if (selected is null)
+            {
+                return;
+            }
+
+            var sheetKeys = selected
+                .Where(k => k.StartsWith(ExportFieldCatalog.SheetPrefix, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            var labelFields = selected
+                .Where(k => !k.StartsWith(ExportFieldCatalog.SheetPrefix, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            await SaveExportSelectionAsync(settings =>
+            {
+                settings.ExportStatisticsSheets = sheetKeys;
+                if (labelFields.Count > 0)
+                {
+                    settings.ExportLabelFields = labelFields;
+                }
+            });
+
             var filePath = FileDialogHelper.Save(
                 Window.GetWindow(this),
                 _services.Settings.ExportDirectory,
@@ -857,7 +918,9 @@ public partial class StatisticsView : UserControl, IRefreshableView
                 _printers,
                 DateTime.UtcNow,
                 _labels,
-                _printerFilterLabel);
+                _printerFilterLabel,
+                sheetKeys,
+                labelFields);
             FooterStatusText.Text = $"统计已导出：{System.IO.Path.GetFileName(filePath)}";
             ViewMessage.Show(Window.GetWindow(this), "统计 Excel 已导出。\n" + filePath, "导出成功",
                 MessageBoxButton.OK, MessageBoxImage.Information);
@@ -870,7 +933,7 @@ public partial class StatisticsView : UserControl, IRefreshableView
         }
     }
 
-    private void ExportLabelCsv_Click(object sender, RoutedEventArgs e)
+    private async void ExportLabelCsv_Click(object sender, RoutedEventArgs e)
     {
         if (!EnsureLoaded())
         {
@@ -884,10 +947,27 @@ public partial class StatisticsView : UserControl, IRefreshableView
             return;
         }
 
-        ExportCsv("标签汇总", _services.Exporter.ExportLabelStatsCsv, _labels);
+        var selected = ExportOptionsWindow.Show(
+            Window.GetWindow(this),
+            "导出标签汇总（CSV）",
+            "默认只导出“标签/文档名 + 登记数量”；任务数、完成数、异常数、最近打印时间等可按需勾选。",
+            ExportFieldCatalog.LabelOptions,
+            ExportFieldCatalog.LabelPresets,
+            _services.Settings.ExportLabelFields,
+            hint: "选择会自动记住；主要看标签名称和数量时保持默认即可。");
+        if (selected is null)
+        {
+            return;
+        }
+
+        await SaveExportSelectionAsync(settings => settings.ExportLabelFields = selected.ToList());
+        ExportCsv("标签汇总",
+            (path, rows, fields) => _services.Exporter.ExportLabelStatsCsv(path, rows, fields),
+            _labels,
+            selected);
     }
 
-    private void ExportCategoryCsv_Click(object sender, RoutedEventArgs e)
+    private async void ExportCategoryCsv_Click(object sender, RoutedEventArgs e)
     {
         if (!EnsureLoaded())
         {
@@ -901,10 +981,26 @@ public partial class StatisticsView : UserControl, IRefreshableView
             return;
         }
 
-        ExportCsv("品类统计", _services.Exporter.ExportCategoryStatsCsv, _categories);
+        var selected = ExportOptionsWindow.Show(
+            Window.GetWindow(this),
+            "导出品类统计（CSV）",
+            "默认只导出“品类 + 登记数量”；任务数、总页数、完成数可按需勾选。",
+            ExportFieldCatalog.CategoryOptions,
+            ExportFieldCatalog.CategoryPresets,
+            _services.Settings.ExportCategoryFields);
+        if (selected is null)
+        {
+            return;
+        }
+
+        await SaveExportSelectionAsync(settings => settings.ExportCategoryFields = selected.ToList());
+        ExportCsv("品类统计",
+            (path, rows, fields) => _services.Exporter.ExportCategoryStatsCsv(path, rows, fields),
+            _categories,
+            selected);
     }
 
-    private void ExportPrinterCsv_Click(object sender, RoutedEventArgs e)
+    private async void ExportPrinterCsv_Click(object sender, RoutedEventArgs e)
     {
         if (!EnsureLoaded())
         {
@@ -918,10 +1014,30 @@ public partial class StatisticsView : UserControl, IRefreshableView
             return;
         }
 
-        ExportCsv("打印机统计", _services.Exporter.ExportPrinterStatsCsv, _printers);
+        var selected = ExportOptionsWindow.Show(
+            Window.GetWindow(this),
+            "导出打印机统计（CSV）",
+            "默认只导出“打印机 + 登记数量”；任务数、完成/取消/失败等计数可按需勾选。",
+            ExportFieldCatalog.PrinterOptions,
+            ExportFieldCatalog.PrinterPresets,
+            _services.Settings.ExportPrinterFields);
+        if (selected is null)
+        {
+            return;
+        }
+
+        await SaveExportSelectionAsync(settings => settings.ExportPrinterFields = selected.ToList());
+        ExportCsv("打印机统计",
+            (path, rows, fields) => _services.Exporter.ExportPrinterStatsCsv(path, rows, fields),
+            _printers,
+            selected);
     }
 
-    private void ExportCsv<TRow>(string name, Action<string, IEnumerable<TRow>> export, IReadOnlyList<TRow> rows)
+    private void ExportCsv<TRow>(
+        string name,
+        Action<string, IEnumerable<TRow>, IReadOnlyList<string>> export,
+        IReadOnlyList<TRow> rows,
+        IReadOnlyList<string> fields)
     {
         try
         {
@@ -936,7 +1052,7 @@ public partial class StatisticsView : UserControl, IRefreshableView
                 return;
             }
 
-            export(filePath, rows);
+            export(filePath, rows, fields);
             FooterStatusText.Text = $"已导出：{System.IO.Path.GetFileName(filePath)}";
             ViewMessage.Show(Window.GetWindow(this), $"{name} CSV 已导出。\n{filePath}", "导出成功",
                 MessageBoxButton.OK, MessageBoxImage.Information);
@@ -946,6 +1062,18 @@ public partial class StatisticsView : UserControl, IRefreshableView
             _services.Logger.Error($"导出{name} CSV 失败", ex);
             ViewMessage.Show(Window.GetWindow(this), "导出失败：" + ex.Message, "标签打印记数",
                 MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private async Task SaveExportSelectionAsync(Action<AppSettings> apply)
+    {
+        try
+        {
+            await _services.SaveExportPreferencesAsync(apply, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            _services.Logger.Error("保存导出字段选择失败", ex);
         }
     }
 

@@ -350,6 +350,281 @@ public sealed class PersistenceAndExportTests
     }
 
     [Fact]
+    public void ExportFieldCatalog_DefaultPresetsFocusOnLabelAndQuantity()
+    {
+        Assert.Equal(new[] { "label", "quantity" }, ExportFieldCatalog.JobDefaultKeys);
+        Assert.Equal(new[] { "label", "quantity" }, ExportFieldCatalog.LabelDefaultKeys);
+        Assert.Equal(new[] { "category", "quantity" }, ExportFieldCatalog.CategoryDefaultKeys);
+        Assert.Equal(new[] { "printer", "quantity" }, ExportFieldCatalog.PrinterDefaultKeys);
+        Assert.Equal(new[] { "time", "document", "eventType", "error", "pages" }, ExportFieldCatalog.EventDefaultKeys);
+        Assert.Equal(new[] { ExportFieldCatalog.SheetLabel }, ExportFieldCatalog.StatisticsDefaultSheets);
+        Assert.Equal(ExportFieldCatalog.JobOptions.Count, ExportFieldCatalog.JobPresets[^1].Keys.Count);
+        Assert.Contains("label", ExportFieldCatalog.StatisticsPresets[0].Keys);
+        Assert.Contains("quantity", ExportFieldCatalog.StatisticsPresets[0].Keys);
+        Assert.Contains(ExportFieldCatalog.SheetLabel, ExportFieldCatalog.StatisticsPresets[0].Keys);
+
+        // 未知字段被忽略、顺序按选项顺序、全不选时回退到旧版完整字段。
+        var resolved = ExportFieldCatalog.Resolve(
+            ExportFieldCatalog.JobOptions,
+            new[] { "quantity", "not-a-field", "label" },
+            ExportFieldCatalog.JobLegacyKeys);
+        Assert.Equal(new[] { "label", "quantity" }, resolved);
+        Assert.Equal(ExportFieldCatalog.JobLegacyKeys,
+            ExportFieldCatalog.Resolve(ExportFieldCatalog.JobOptions, Array.Empty<string>(), ExportFieldCatalog.JobLegacyKeys));
+        Assert.Equal(new[] { "标签名称", "登记数量" },
+            ExportFieldCatalog.Headers(ExportFieldCatalog.JobOptions, resolved));
+    }
+
+    [Fact]
+    public void JobsCsv_SelectedLabelAndQuantity_OmitsJobIdPrinterAndOtherColumns()
+    {
+        var path = TestPaths.NewFile("csv");
+        try
+        {
+            var job = BuildJob(
+                printer: "P-测试打印机",
+                jobId: 42,
+                document: "原始文档名",
+                total: 24,
+                peak: 24,
+                status: JobLifecycleState.Completed,
+                isTerminal: true,
+                firstSeen: new DateTime(2026, 12, 22, 2, 0, 0, DateTimeKind.Utc),
+                ended: new DateTime(2026, 12, 22, 2, 1, 0, DateTimeKind.Utc),
+                category: "A品类",
+                registeredQuantity: 24,
+                needsReview: false);
+            job.TemplateName = "示例标签";
+            var fallbackJob = BuildJob(
+                printer: "P-测试打印机",
+                jobId: 43,
+                document: "文档标签",
+                total: 5,
+                peak: 5,
+                status: JobLifecycleState.Completed,
+                isTerminal: true,
+                firstSeen: new DateTime(2026, 12, 22, 2, 2, 0, DateTimeKind.Utc),
+                ended: new DateTime(2026, 12, 22, 2, 3, 0, DateTimeKind.Utc),
+                category: "A品类",
+                registeredQuantity: 5,
+                needsReview: false);
+
+            new PrintExportService(TimeZoneInfo.Utc).ExportJobsCsv(
+                path, new[] { job, fallbackJob }, ExportFieldCatalog.JobDefaultKeys);
+
+            var text = File.ReadAllText(path, Encoding.UTF8);
+            Assert.StartsWith("\"标签名称\",\"登记数量\"", text);
+            Assert.Contains("\"示例标签\",\"24\"", text);
+            Assert.Contains("\"文档标签\",\"5\"", text);
+            Assert.DoesNotContain("JobId", text);
+            Assert.DoesNotContain("P-测试打印机", text);
+            Assert.DoesNotContain("A品类", text);
+            Assert.DoesNotContain("原始文档名", text);
+            Assert.Equal(3, text.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
+        }
+        finally
+        {
+            TryDelete(path);
+        }
+    }
+
+    [Fact]
+    public void JobsXlsx_SelectedFieldSubset_WritesCleanSheetWithNumberFormatting()
+    {
+        var path = TestPaths.NewFile("xlsx");
+        try
+        {
+            var job = BuildJob(
+                printer: "P-测试打印机",
+                jobId: 99,
+                document: "原始文档名",
+                total: 2500,
+                peak: 2500,
+                status: JobLifecycleState.Completed,
+                isTerminal: true,
+                firstSeen: new DateTime(2026, 12, 22, 2, 0, 0, DateTimeKind.Utc),
+                ended: new DateTime(2026, 12, 22, 2, 1, 0, DateTimeKind.Utc),
+                category: "A品类",
+                registeredQuantity: 2500,
+                needsReview: false);
+            job.TemplateName = "示例标签";
+            new PrintExportService(TimeZoneInfo.Utc).ExportJobsXlsx(
+                path, new[] { job }, ExportFieldCatalog.JobDefaultKeys);
+
+            using var archive = ZipFile.OpenRead(path);
+            var sheetXml = ReadEntry(archive, "xl/worksheets/sheet1.xml");
+            var stylesXml = ReadEntry(archive, "xl/styles.xml");
+            Assert.Contains("标签名称", sheetXml);
+            Assert.Contains("登记数量", sheetXml);
+            Assert.Contains("<v>2500</v>", sheetXml);
+            Assert.Contains("autoFilter ref=\"A1:B2\"", sheetXml);
+            Assert.Contains("pane ySplit=\"1\"", sheetXml);
+            Assert.Contains("formatCode=\"#,##0\"", stylesXml);
+            Assert.DoesNotContain("JobId", sheetXml);
+            Assert.DoesNotContain("P-测试打印机", sheetXml);
+            Assert.DoesNotContain("A品类", sheetXml);
+        }
+        finally
+        {
+            TryDelete(path);
+        }
+    }
+
+    [Fact]
+    public void EventsCsv_SelectedFields_OmitPrinterAndJobId()
+    {
+        var path = TestPaths.NewFile("csv");
+        try
+        {
+            var record = new PrintEventRecord
+            {
+                EventTimeUtc = new DateTime(2026, 12, 22, 2, 0, 0, DateTimeKind.Utc),
+                PrinterName = "P-测试打印机",
+                DocumentName = "示例标签",
+                JobId = 18,
+                EventType = PrintEventType.Error,
+                ErrorDescription = "打印机状态：离线",
+                Pages = 0,
+                Source = EventSource.Spooler,
+                Notes = "测试备注",
+            };
+            new PrintExportService(TimeZoneInfo.Utc).ExportEventsCsv(
+                path, new[] { record }, ExportFieldCatalog.EventDefaultKeys);
+
+            var text = File.ReadAllText(path, Encoding.UTF8);
+            Assert.StartsWith("\"事件时间\",\"文档名\",\"事件类型\",\"错误描述\",\"页数\"", text);
+            Assert.Contains("\"打印机状态：离线\"", text);
+            Assert.DoesNotContain("P-测试打印机", text);
+            Assert.DoesNotContain("JobId", text);
+            Assert.DoesNotContain("测试备注", text);
+        }
+        finally
+        {
+            TryDelete(path);
+        }
+    }
+
+    [Fact]
+    public void StatisticsXlsx_LabelOnlyPreset_WritesSingleCleanSheet()
+    {
+        var path = TestPaths.NewFile("xlsx");
+        try
+        {
+            var exporter = new PrintExportService(TimeZoneInfo.Utc);
+            var summary = new JobStatisticsSummary { JobCount = 3, RegisteredQuantity = 2508, CompletedCount = 3 };
+            var categories = new[] { new CategoryStat { Category = "A品类", JobCount = 3, RegisteredQuantity = 2508 } };
+            var printers = new[] { new PrinterStat { PrinterName = "P-测试打印机", JobCount = 3, RegisteredQuantity = 2508 } };
+            var labels = new[]
+            {
+                new LabelStat
+                {
+                    LabelName = "产品A",
+                    JobCount = 2,
+                    RegisteredQuantity = 2500,
+                    TotalPages = 2500,
+                    CompletedCount = 2,
+                    AbnormalCount = 0,
+                    LastPrintedAtUtc = new DateTime(2026, 12, 22, 2, 0, 0, DateTimeKind.Utc),
+                },
+                new LabelStat { LabelName = "产品B", JobCount = 1, RegisteredQuantity = 8 },
+            };
+            var preset = ExportFieldCatalog.StatisticsPresets[0];
+            var sheetKeys = preset.Keys
+                .Where(k => k.StartsWith(ExportFieldCatalog.SheetPrefix, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            var labelKeys = preset.Keys
+                .Where(k => !k.StartsWith(ExportFieldCatalog.SheetPrefix, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            Assert.Equal(new[] { ExportFieldCatalog.SheetLabel }, sheetKeys);
+            Assert.Equal(new[] { "label", "quantity" }, labelKeys);
+
+            exporter.ExportStatisticsXlsx(
+                path,
+                "2026-12-22 至 2026-12-22",
+                new DateTime(2026, 12, 22),
+                new DateTime(2026, 12, 23),
+                summary,
+                new JobStatisticsSummary(),
+                categories,
+                printers,
+                new DateTime(2026, 12, 22, 3, 0, 0, DateTimeKind.Utc),
+                labels,
+                "全部打印机",
+                sheetKeys,
+                labelKeys);
+
+            using var archive = ZipFile.OpenRead(path);
+            var workbook = XDocument.Parse(ReadEntry(archive, "xl/workbook.xml"));
+            var sheetNames = workbook.Descendants().Where(e => e.Name.LocalName == "sheet")
+                .Select(e => e.Attribute("name")?.Value)
+                .ToList();
+            Assert.Equal(new[] { "标签文档汇总" }, sheetNames);
+            var sheetXml = ReadEntry(archive, "xl/worksheets/sheet1.xml");
+            Assert.Contains("标签/文档名", sheetXml);
+            Assert.Contains("登记数量", sheetXml);
+            Assert.Contains("产品A", sheetXml);
+            Assert.Contains("<v>2500</v>", sheetXml);
+            Assert.Contains("autoFilter ref=\"A1:B3\"", sheetXml);
+            Assert.DoesNotContain("任务数", sheetXml);
+            Assert.DoesNotContain("最近打印时间", sheetXml);
+            Assert.DoesNotContain("概览", sheetXml);
+            Assert.DoesNotContain("A品类", sheetXml);
+            Assert.DoesNotContain("P-测试打印机", sheetXml);
+            Assert.Contains("formatCode=\"#,##0\"", ReadEntry(archive, "xl/styles.xml"));
+        }
+        finally
+        {
+            TryDelete(path);
+        }
+    }
+
+    [Fact]
+    public void StatsCsvExporters_SelectedColumns_OnlyWriteRequestedFields()
+    {
+        var labelPath = TestPaths.NewFile("csv");
+        var categoryPath = TestPaths.NewFile("csv");
+        var printerPath = TestPaths.NewFile("csv");
+        try
+        {
+            var exporter = new PrintExportService(TimeZoneInfo.Utc);
+            exporter.ExportLabelStatsCsv(labelPath, new[]
+            {
+                new LabelStat { LabelName = "产品A", JobCount = 2, RegisteredQuantity = 2500, TotalPages = 2500, CompletedCount = 2, AbnormalCount = 1 },
+            }, ExportFieldCatalog.LabelDefaultKeys);
+            exporter.ExportCategoryStatsCsv(categoryPath, new[]
+            {
+                new CategoryStat { Category = "A品类", JobCount = 2, RegisteredQuantity = 2500, TotalPages = 2500, CompletedCount = 2 },
+            }, ExportFieldCatalog.CategoryDefaultKeys);
+            exporter.ExportPrinterStatsCsv(printerPath, new[]
+            {
+                new PrinterStat { PrinterName = "P-测试打印机", JobCount = 2, RegisteredQuantity = 2500, CompletedCount = 2 },
+            }, ExportFieldCatalog.PrinterDefaultKeys);
+
+            var labelText = File.ReadAllText(labelPath, Encoding.UTF8);
+            Assert.StartsWith("\"标签/文档名\",\"登记数量\"", labelText);
+            Assert.Contains("\"产品A\",\"2500\"", labelText);
+            Assert.DoesNotContain("任务数", labelText);
+            Assert.DoesNotContain("异常数", labelText);
+
+            var categoryText = File.ReadAllText(categoryPath, Encoding.UTF8);
+            Assert.StartsWith("\"品类\",\"登记数量\"", categoryText);
+            Assert.Contains("\"A品类\",\"2500\"", categoryText);
+            Assert.DoesNotContain("总页数", categoryText);
+
+            var printerText = File.ReadAllText(printerPath, Encoding.UTF8);
+            Assert.StartsWith("\"打印机\",\"登记数量\"", printerText);
+            Assert.Contains("\"P-测试打印机\",\"2500\"", printerText);
+            Assert.DoesNotContain("取消数", printerText);
+        }
+        finally
+        {
+            TryDelete(labelPath);
+            TryDelete(categoryPath);
+            TryDelete(printerPath);
+        }
+    }
+
+    [Fact]
     public void EventLogProfile_DefaultBindingsMatchDocumentedRoles()
     {
         var profile = new EventLogProfile();
@@ -460,6 +735,38 @@ public sealed class PersistenceAndExportTests
         Assert.True(migrated.BackupBeforeCleanup);
         Assert.Equal(LabelPrintCounter.Windows.Services.SettingsService.CurrentCleanupDefaultsVersion,
             migrated.CleanupDefaultsVersion);
+    }
+
+    [Fact]
+    public async Task SettingsService_PersistsExportFieldPreferences_AndCloneIsIndependent()
+    {
+        using var db = TestDatabase.Create();
+        var paths = new LabelPrintCounter.Windows.Services.AppPaths(db.DirectoryPath, db.DirectoryPath);
+        var service = new LabelPrintCounter.Windows.Services.SettingsService(db.SettingsRepo, paths);
+        var settings = service.CreateDefault();
+        Assert.Empty(settings.ExportJobFields);
+        Assert.Empty(settings.ExportStatisticsSheets);
+
+        settings.ExportJobFields = new List<string> { " label ", "quantity", "label", "" };
+        settings.ExportEventFields = new List<string> { "time", "document" };
+        settings.ExportLabelFields = new List<string> { "label", "quantity" };
+        settings.ExportCategoryFields = new List<string> { "category", "quantity" };
+        settings.ExportPrinterFields = new List<string> { "printer", "quantity" };
+        settings.ExportStatisticsSheets = new List<string> { "sheet:label" };
+        var clone = settings.Clone();
+        clone.ExportJobFields.Clear();
+        clone.ExportStatisticsSheets.Add("sheet:category");
+
+        await service.SaveAsync(settings);
+        var loaded = await service.LoadAsync();
+
+        Assert.Equal(new[] { "label", "quantity" }, loaded.ExportJobFields);
+        Assert.Equal(new[] { "time", "document" }, loaded.ExportEventFields);
+        Assert.Equal(new[] { "label", "quantity" }, loaded.ExportLabelFields);
+        Assert.Equal(new[] { "category", "quantity" }, loaded.ExportCategoryFields);
+        Assert.Equal(new[] { "printer", "quantity" }, loaded.ExportPrinterFields);
+        Assert.Equal(new[] { "sheet:label" }, loaded.ExportStatisticsSheets);
+        Assert.Equal(new[] { "label", "quantity" }, settings.ExportJobFields);
     }
 
     [Fact]

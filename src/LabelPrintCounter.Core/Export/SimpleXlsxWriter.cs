@@ -297,6 +297,9 @@ public static class SimpleXlsxWriter
     private const string StylesXml = """
         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
         <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+          <numFmts count="1">
+            <numFmt numFmtId="164" formatCode="#,##0"/>
+          </numFmts>
           <fonts count="2">
             <font><sz val="11"/><name val="Microsoft YaHei"/><family val="2"/></font>
             <font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Microsoft YaHei"/><family val="2"/></font>
@@ -325,7 +328,7 @@ public static class SimpleXlsxWriter
             <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1">
               <alignment vertical="top" wrapText="1"/>
             </xf>
-            <xf numFmtId="1" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1">
+            <xf numFmtId="164" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1">
               <alignment vertical="top" horizontal="right"/>
             </xf>
           </cellXfs>

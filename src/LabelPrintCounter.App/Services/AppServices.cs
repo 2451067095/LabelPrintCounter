@@ -109,6 +109,21 @@ public sealed class AppServices
         return await Monitor.ReclassifyAutoCategoriesAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>保存导出字段/工作表选择；只更新导出偏好，不触发监控重载或业务清理。</summary>
+    public async Task SaveExportPreferencesAsync(Action<AppSettings> apply, CancellationToken cancellationToken = default)
+    {
+        // 只持久化导出偏好：先从存储读取当前设置再应用，避免把设置页尚未保存的其它编辑一并写入。
+        var stored = await SettingsService.LoadAsync(cancellationToken).ConfigureAwait(false);
+        apply(stored);
+        await SettingsService.SaveAsync(stored, cancellationToken).ConfigureAwait(false);
+        Settings.ExportJobFields = new List<string>(stored.ExportJobFields);
+        Settings.ExportEventFields = new List<string>(stored.ExportEventFields);
+        Settings.ExportLabelFields = new List<string>(stored.ExportLabelFields);
+        Settings.ExportCategoryFields = new List<string>(stored.ExportCategoryFields);
+        Settings.ExportPrinterFields = new List<string>(stored.ExportPrinterFields);
+        Settings.ExportStatisticsSheets = new List<string>(stored.ExportStatisticsSheets);
+    }
+
     /// <summary>
     /// 按当前设置清理过期运行日志/缓存；若开启自动清理且勾选了业务数据范围，同时清理过期历史任务/异常记录/审核记录。
     /// 线程安全；启动、定时器以及保存设置后调用。
