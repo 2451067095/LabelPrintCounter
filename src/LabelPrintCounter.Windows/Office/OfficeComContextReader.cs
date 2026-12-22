@@ -21,19 +21,43 @@ internal static class OfficeComContextReader
     [DllImport("ole32.dll", PreserveSig = false, CharSet = CharSet.Unicode)]
     private static extern void CLSIDFromProgID([MarshalAs(UnmanagedType.LPWStr)] string progId, out Guid clsid);
 
-    public static IReadOnlyList<OfficeContextSnapshot> ReadActiveContexts(DateTime observedAtUtc)
+    public static IReadOnlyList<OfficeContextSnapshot> ReadActiveContexts(
+        DateTime observedAtUtc,
+        bool skipComWhenWpsBridgeActive = false)
     {
         var result = new List<OfficeContextSnapshot>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         // 先读取真正的 Microsoft Excel 窗口（EXCEL7 原生对象）。同时安装 WPS 时，
         // Excel.Application 的 CLSID 可能被 WPS 占用，ROT 只能拿到 WPS，读不到 Excel 2016。
+        var nativeCount = 0;
         foreach (var nativeSnapshot in ExcelNativeContextReader.ReadActiveContexts(observedAtUtc))
         {
             if (seen.Add(ContextKey(nativeSnapshot)))
             {
                 result.Add(nativeSnapshot);
+                nativeCount++;
             }
+        }
+
+        // 32 位 Excel + 64 位本程序，或本机 WPS 占用 Excel.Application COM 时，原生对象模型读不到；
+        // 用 UIA 读取工作表标签兜底，确保 Excel 模板名同样能识别。原生读取成功时不再跑 UIA（UIA 跨进程较贵）。
+        if (nativeCount == 0)
+        {
+            foreach (var uiSnapshot in ExcelUiContextReader.ReadActiveContexts(observedAtUtc))
+            {
+                if (seen.Add(ContextKey(uiSnapshot)))
+                {
+                    result.Add(uiSnapshot);
+                }
+            }
+        }
+
+        // WPS 内置桥接最近刚上报过上下文时，无需再每 500ms 调 KET.Application / Excel.Application COM：
+        // 本机同时装 WPS 时 Excel.Application 的 CLSID 常被 WPS 占用，这两个 COM 调用既慢又读不到原生 Excel。
+        if (skipComWhenWpsBridgeActive)
+        {
+            return result;
         }
 
         foreach (var programId in ProgramIds)
@@ -121,8 +145,7 @@ internal static class OfficeComContextReader
     }
 
     private static string ContextKey(OfficeContextSnapshot snapshot) =>
-        (string.IsNullOrWhiteSpace(snapshot.WorkbookFullName) ? snapshot.WorkbookName : snapshot.WorkbookFullName)
-        + "|" + snapshot.ActiveSheetName;
+        snapshot.WorkbookName + "|" + snapshot.ActiveSheetName;
 
     private static bool TryGetActiveObject(string programId, out object? appObject)
     {

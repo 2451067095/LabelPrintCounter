@@ -283,6 +283,14 @@ public partial class FirstRunSetupWindow : Window
         }
 
         var adminText = _isAdmin ? "当前为管理员权限。" : "当前为标准用户权限。";
+        if (!string.IsNullOrWhiteSpace(operational.ReadError))
+        {
+            SetStatus(LogDot, WarningBrush);
+            LogStatusText.Text = "打印操作日志试读失败";
+            LogDetailText.Text = operational.ReadError;
+            _pendingItems.Add("操作日志试读失败");
+            return;
+        }
         if (!operational.Exists || !operational.Accessible)
         {
             SetStatus(LogDot, WarningBrush);
@@ -324,7 +332,7 @@ public partial class FirstRunSetupWindow : Window
 
         SetStatus(LogDot, OkBrush);
         LogStatusText.Text = "打印操作日志与文档名策略正常";
-        LogDetailText.Text = "打印完成/失败事件可用于补录与校验。" + adminText;
+        LogDetailText.Text = "操作日志已通过试读。失败日志状态请查看设置中的诊断信息。" + adminText;
     }
 
     private void UpdateOverallStatus()

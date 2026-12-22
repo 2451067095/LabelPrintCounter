@@ -239,7 +239,8 @@ public sealed class WpsBridgeServer : IDisposable
                     query.GetValueOrDefault("bridgeId"),
                     query.GetValueOrDefault("workbookName"),
                     query.GetValueOrDefault("workbookFullName"),
-                    query.GetValueOrDefault("sheetName"));
+                    query.GetValueOrDefault("sheetName"),
+                    ParseSelectedSheets(query.GetValueOrDefault("selectedSheets")));
                 if (!accepted)
                 {
                     await WriteResponseAsync(stream, 400, "Bad Request", "invalid context", token, request.Origin).ConfigureAwait(false);
@@ -277,7 +278,8 @@ public sealed class WpsBridgeServer : IDisposable
                     message.BridgeId,
                     message.WorkbookName,
                     message.WorkbookFullName,
-                    message.SheetName))
+                    message.SheetName,
+                    message.SelectedSheets))
             {
                 await WriteResponseAsync(stream, 400, "Bad Request", "empty context", token, request.Origin).ConfigureAwait(false);
                 return;
@@ -306,7 +308,12 @@ public sealed class WpsBridgeServer : IDisposable
         return trimmed.Length <= 512 ? trimmed : trimmed[..512];
     }
 
-    private bool ProcessContext(string? bridgeId, string? workbookNameValue, string? fullNameValue, string? sheetNameValue)
+    private bool ProcessContext(
+        string? bridgeId,
+        string? workbookNameValue,
+        string? fullNameValue,
+        string? sheetNameValue,
+        IReadOnlyList<string>? selectedSheetNames = null)
     {
         if (!string.IsNullOrWhiteSpace(bridgeId)
             && !string.Equals(bridgeId, WpsAddinInstaller.BridgeId, StringComparison.OrdinalIgnoreCase))
@@ -328,12 +335,28 @@ public sealed class WpsBridgeServer : IDisposable
         }
 
         var observedAt = DateTime.UtcNow;
+        // 多选子表一起打印时按选择顺序记录；仅单表时保持 null，让匹配器退化为活动表。
+        var selected = (selectedSheetNames ?? Array.Empty<string>())
+            .Select(Normalize)
+            .Where(name => name.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (selected.Count > 1 && (selected.Count != selectedSheetNames?.Count || selected.Count > 256 ||
+                                   !selected.Contains(sheetName, StringComparer.OrdinalIgnoreCase)))
+        {
+            selected.Clear();
+        }
+
+        var selectedInfos = selected.Count > 1
+            ? selected.Select(name => new OfficeSheetInfo(name, 0)).ToArray()
+            : null;
         _tracker.RecordExternalContext(new OfficeContextSnapshot(
             observedAt,
             workbookName,
             fullName,
             sheetName,
-            "WPS-Bridge"));
+            "WPS-Bridge",
+            selectedInfos));
 
         lock (_gate)
         {
@@ -345,6 +368,24 @@ public sealed class WpsBridgeServer : IDisposable
         }
 
         return true;
+    }
+
+    private static IReadOnlyList<string>? ParseSelectedSheets(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        try
+        {
+            var names = JsonSerializer.Deserialize<string[]>(value);
+            return names is { Length: > 1 } ? names : null;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static Dictionary<string, string> ParseQuery(string query)

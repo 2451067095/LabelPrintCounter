@@ -29,6 +29,9 @@ jobs:
       - name: Test
         run: dotnet run --project tests\LabelPrintCounter.TestRunner\LabelPrintCounter.TestRunner.csproj -c Release --no-build
 
+      - name: WPS context mock
+        run: node tests/wps-context-check.cjs
+
       - name: Verify no local data or keys
         shell: pwsh
         run: |

@@ -99,23 +99,29 @@ public partial class HistoryView : UserControl, IRefreshableView
         try
         {
             await RefreshFilterOptionsAsync();
-            if (!TryBuildQuery(5000, out var query, out var error))
+            // 50k 张/天时历史行数增长很快：一次加载 5000 行会阻塞 UI 线程并拖慢筛选。
+            // 列表只用于查看/定位，统计总数由“统计分析”页负责；这里收窄到最近 2000 行并提示用筛选缩小范围。
+            const int historyLoadLimit = 2000;
+            if (!TryBuildQuery(historyLoadLimit, out var query, out var error))
             {
                 FooterStatusText.Text = error;
                 return;
             }
 
-            var jobs = await _services.Jobs.QueryAsync(query, CancellationToken.None);
-            var originals = await ResolveOriginalJobIdsAsync(jobs);
-            var rows = jobs
-                .Select(job => new JobRow(job, originals.TryGetValue(job.Id, out var originalJobId) ? originalJobId : null))
-                .ToList();
+            var rows = await Task.Run(async () =>
+            {
+                var jobs = await _services.Jobs.QueryAsync(query, CancellationToken.None);
+                var originals = await ResolveOriginalJobIdsAsync(jobs);
+                return jobs
+                    .Select(job => new JobRow(job, originals.TryGetValue(job.Id, out var originalJobId) ? originalJobId : null))
+                    .ToList();
+            });
             _allRows = rows;
             HistoryPager.Configure(rows.Count, resetPage: true);
             RenderPage();
-            var quantitySum = rows.Sum(row => row.RegisteredQuantity);
+            var quantitySum = rows.Sum(row => (long)row.RegisteredQuantity);
             FooterCountText.Text = $"当前列表登记数量合计 {quantitySum:N0}" +
-                                   (rows.Count >= 5000 ? "（已达到 5000 条显示上限，请缩小筛选范围）" : string.Empty);
+                                   (rows.Count >= historyLoadLimit ? $"（已达到 {historyLoadLimit} 条显示上限，请缩小筛选范围）" : string.Empty);
             FooterStatusText.Text = $"更新于 {DateTime.Now:HH:mm:ss}";
             UpdateSelectionButtons();
         }
@@ -147,8 +153,8 @@ public partial class HistoryView : UserControl, IRefreshableView
         IReadOnlyList<string> categories;
         try
         {
-            printerNames = await _services.Jobs.GetPrinterNamesAsync(CancellationToken.None);
-            categories = (await _services.Jobs.GetCategoriesAsync(CancellationToken.None))
+            printerNames = await Task.Run(() => _services.Jobs.GetPrinterNamesAsync(CancellationToken.None));
+            categories = (await Task.Run(() => _services.Jobs.GetCategoriesAsync(CancellationToken.None)))
                 .Concat(_services.Monitor.GetRulesSnapshot().Select(rule => rule.Category))
                 .Append(DisplayText.DefaultCategory)
                 .Where(category => !string.IsNullOrWhiteSpace(category))
@@ -379,7 +385,7 @@ public partial class HistoryView : UserControl, IRefreshableView
 
         if (!row.Record.IsTerminal)
         {
-            MessageBox.Show(
+            ViewMessage.Show(
                 Window.GetWindow(this),
                 "该任务仍在进行中，品类与登记数量由监控自动维护。\n请等待任务结束后再进行人工修正。",
                 "标签打印记数",
@@ -391,7 +397,7 @@ public partial class HistoryView : UserControl, IRefreshableView
         var current = await _services.Jobs.GetByIdAsync(row.Id, CancellationToken.None);
         if (current is null)
         {
-            MessageBox.Show(Window.GetWindow(this), "找不到该任务记录，请刷新后重试。", "标签打印记数",
+            ViewMessage.Show(Window.GetWindow(this), "找不到该任务记录，请刷新后重试。", "标签打印记数",
                 MessageBoxButton.OK, MessageBoxImage.Warning);
             await LoadAsync();
             return;
@@ -399,7 +405,7 @@ public partial class HistoryView : UserControl, IRefreshableView
 
         if (!current.IsTerminal)
         {
-            MessageBox.Show(Window.GetWindow(this), "该任务仍在进行中，请任务结束后再修正。", "标签打印记数",
+            ViewMessage.Show(Window.GetWindow(this), "该任务仍在进行中，请任务结束后再修正。", "标签打印记数",
                 MessageBoxButton.OK, MessageBoxImage.Information);
             await LoadAsync();
             return;
@@ -437,16 +443,16 @@ public partial class HistoryView : UserControl, IRefreshableView
     {
         if (!TryBuildQuery(100_000, out var query, out var error))
         {
-            MessageBox.Show(Window.GetWindow(this), error, "标签打印记数", MessageBoxButton.OK, MessageBoxImage.Warning);
+            ViewMessage.Show(Window.GetWindow(this), error, "标签打印记数", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
         try
         {
-            var jobs = await _services.Jobs.QueryAsync(query, CancellationToken.None);
+            var jobs = await Task.Run(() => _services.Jobs.QueryAsync(query, CancellationToken.None));
             if (jobs.Count == 0)
             {
-                MessageBox.Show(Window.GetWindow(this), "当前筛选条件下没有可导出的记录。", "标签打印记数",
+                ViewMessage.Show(Window.GetWindow(this), "当前筛选条件下没有可导出的记录。", "标签打印记数",
                     MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
@@ -465,21 +471,21 @@ public partial class HistoryView : UserControl, IRefreshableView
 
             if (asXlsx)
             {
-                _services.Exporter.ExportJobsXlsx(filePath, jobs);
+                await Task.Run(() => _services.Exporter.ExportJobsXlsx(filePath, jobs));
             }
             else
             {
-                _services.Exporter.ExportJobsCsv(filePath, jobs);
+                await Task.Run(() => _services.Exporter.ExportJobsCsv(filePath, jobs));
             }
 
             FooterStatusText.Text = $"已导出 {jobs.Count} 条：{System.IO.Path.GetFileName(filePath)}";
-            MessageBox.Show(Window.GetWindow(this), $"已导出 {jobs.Count} 条记录。\n{filePath}", "导出成功",
+            ViewMessage.Show(Window.GetWindow(this), $"已导出 {jobs.Count} 条记录。\n{filePath}", "导出成功",
                 MessageBoxButton.OK, MessageBoxImage.Information);
         }
         catch (Exception ex)
         {
             _services.Logger.Error("导出历史记录失败", ex);
-            MessageBox.Show(Window.GetWindow(this), "导出失败：" + ex.Message, "标签打印记数",
+            ViewMessage.Show(Window.GetWindow(this), "导出失败：" + ex.Message, "标签打印记数",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }

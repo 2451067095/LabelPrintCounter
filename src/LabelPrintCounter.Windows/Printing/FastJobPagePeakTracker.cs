@@ -18,7 +18,8 @@ internal sealed class FastJobPagePeakTracker : IJobPagePeakSource
     private static readonly TimeSpan PeakLifetime = TimeSpan.FromMinutes(15);
 
     private readonly object _gate = new();
-    private readonly Dictionary<string, Peak> _peaks = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Printer, int JobId, long Ticks), Peak> _peaks = new();
+    private DateTime _nextPruneUtc;
     private readonly HashSet<string> _trackedPrinters = new(StringComparer.OrdinalIgnoreCase);
     private Thread? _thread;
     private bool _started;
@@ -76,31 +77,10 @@ internal sealed class FastJobPagePeakTracker : IJobPagePeakSource
         var now = DateTime.UtcNow;
         lock (_gate)
         {
-            var matches = _peaks.Values
-                .Where(p => p.JobId == jobId &&
-                            JobIdentity.PrinterEquals(p.PrinterName, printerName) &&
-                            now - p.LastSeenUtc <= PeakLifetime)
-                .OrderByDescending(p => p.LastSeenUtc)
-                .ToList();
-            if (matches.Count == 0)
-            {
+            var key = (JobIdentity.NormalizePrinter(printerName), jobId, submittedAtUtc?.Ticks ?? 0L);
+            if (!_peaks.TryGetValue(key, out var best) || now - best.LastSeenUtc > PeakLifetime)
                 return false;
-            }
 
-            Peak? best = null;
-            if (submittedAtUtc.HasValue)
-            {
-                best = matches.FirstOrDefault(p =>
-                    p.SubmittedAtUtc.HasValue &&
-                    Math.Abs((p.SubmittedAtUtc.Value - submittedAtUtc.Value).TotalSeconds) <= 10);
-                if (best is null && matches.All(p => p.SubmittedAtUtc.HasValue))
-                {
-                    // 同一 JobId 的上一条任务峰值：提交时间对不上时不能借用，避免把旧任务页数算到新任务。
-                    return false;
-                }
-            }
-
-            best ??= matches[0];
             totalPages = best.TotalPages;
             pagesPrinted = best.PagesPrinted;
             copies = best.Copies;
@@ -218,8 +198,8 @@ internal sealed class FastJobPagePeakTracker : IJobPagePeakSource
 
         lock (_gate)
         {
-            var key = $"{JobIdentity.NormalizePrinter(printerName)}|{info.JobId}|{submitted?.Ticks ?? 0}";
-            if (!_peaks.TryGetValue(key, out var peak))
+            var key = (JobIdentity.NormalizePrinter(printerName), (int)info.JobId, submitted?.Ticks ?? 0L);
+            if (!_peaks.TryGetValue(key, out var peak) || now - peak.LastSeenUtc > PeakLifetime)
             {
                 peak = new Peak
                 {
@@ -235,8 +215,9 @@ internal sealed class FastJobPagePeakTracker : IJobPagePeakSource
             peak.Copies = Math.Max(peak.Copies, copies);
             peak.LastSeenUtc = now;
 
-            if (_peaks.Count > 2000)
+            if (now >= _nextPruneUtc)
             {
+                _nextPruneUtc = now.AddSeconds(30);
                 foreach (var stale in _peaks.Where(p => now - p.Value.LastSeenUtc > PeakLifetime).Select(p => p.Key).ToList())
                 {
                     _peaks.Remove(stale);

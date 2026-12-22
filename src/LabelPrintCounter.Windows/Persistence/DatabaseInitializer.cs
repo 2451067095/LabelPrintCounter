@@ -3,7 +3,7 @@ using Microsoft.Data.Sqlite;
 
 namespace LabelPrintCounter.Windows.Persistence;
 
-/// <summary>SQLite 表结构与初始数据。当前 user_version=2（v2 增加 print_jobs.template_name）。</summary>
+/// <summary>v3 持久化打印份数和每份页数，支持重启恢复与延迟补录。</summary>
 public static class DatabaseInitializer
 {
     private const string SchemaSql = """
@@ -79,6 +79,13 @@ public static class DatabaseInitializer
             ON print_jobs(reprint_of_job_id);
         CREATE INDEX IF NOT EXISTS ix_print_jobs_printer
             ON print_jobs(printer_name_norm);
+        -- 5 万张/天场景：统计/历史按终态+时间范围扫描；补打查询按打印机+终态+结束时间。
+        CREATE INDEX IF NOT EXISTS ix_print_jobs_terminal_first_seen
+            ON print_jobs(is_terminal, first_seen_utc);
+        CREATE INDEX IF NOT EXISTS ix_print_jobs_terminal_ended
+            ON print_jobs(is_terminal, ended_at_utc);
+        CREATE INDEX IF NOT EXISTS ix_print_jobs_reprint_lookup
+            ON print_jobs(printer_name_norm, is_terminal, ended_at_utc);
 
         CREATE TABLE IF NOT EXISTS print_events (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -186,6 +193,21 @@ public static class DatabaseInitializer
             migrate.ExecuteNonQuery();
         }
 
+        if (!ColumnExists(connection, transaction, "print_jobs", "copies"))
+        {
+            using var add = connection.CreateCommand();
+            add.Transaction = transaction;
+            add.CommandText = "ALTER TABLE print_jobs ADD COLUMN copies INTEGER NOT NULL DEFAULT 1;";
+            add.ExecuteNonQuery();
+        }
+        if (!ColumnExists(connection, transaction, "print_jobs", "template_expected_pages"))
+        {
+            using var add = connection.CreateCommand();
+            add.Transaction = transaction;
+            add.CommandText = "ALTER TABLE print_jobs ADD COLUMN template_expected_pages INTEGER NOT NULL DEFAULT 0;";
+            add.ExecuteNonQuery();
+        }
+
         using (var templateIndex = connection.CreateCommand())
         {
             templateIndex.Transaction = transaction;
@@ -196,10 +218,11 @@ public static class DatabaseInitializer
             templateIndex.ExecuteNonQuery();
         }
 
+        if (version < 3)
         using (var userVersion = connection.CreateCommand())
         {
             userVersion.Transaction = transaction;
-            userVersion.CommandText = "PRAGMA user_version = 2;";
+            userVersion.CommandText = "PRAGMA user_version = 3;";
             userVersion.ExecuteNonQuery();
         }
 

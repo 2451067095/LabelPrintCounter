@@ -67,9 +67,9 @@ public sealed class PrintJobRecord
     public int TotalPages { get; set; }
     public int PagesPrinted { get; set; }
     public int PagesPrintedPeak { get; set; }
-    /// <summary>队列 DEVMODE 记录的打印份数（dmCopies，>=1）；仅内存跟踪，不持久化。</summary>
+    /// <summary>队列或渲染事件报告的份数，旧记录默认 1。</summary>
     public int Copies { get; set; } = 1;
-    /// <summary>模板识别给出的每份预计页数（0=未知）；仅内存跟踪，用于判断份数是否已展开进 TotalPages。</summary>
+    /// <summary>模板每份预计页数，未知时为 0。</summary>
     public int TemplateExpectedPages { get; set; }
     public JobLifecycleState Status { get; set; }
     public bool IsTerminal { get; set; }
@@ -196,8 +196,8 @@ public sealed class EventQuery
 public sealed class JobStatisticsSummary
 {
     public int JobCount { get; set; }
-    public int RegisteredQuantity { get; set; }
-    public int TotalPages { get; set; }
+    public long RegisteredQuantity { get; set; }
+    public long TotalPages { get; set; }
     public int CompletedCount { get; set; }
     public int CompletedAfterRecoveryCount { get; set; }
     public int CancelledCount { get; set; }
@@ -214,8 +214,8 @@ public sealed class CategoryStat
 {
     public string Category { get; set; } = DisplayText.DefaultCategory;
     public int JobCount { get; set; }
-    public int RegisteredQuantity { get; set; }
-    public int TotalPages { get; set; }
+    public long RegisteredQuantity { get; set; }
+    public long TotalPages { get; set; }
     public int CompletedCount { get; set; }
 }
 
@@ -223,7 +223,7 @@ public sealed class PrinterStat
 {
     public string PrinterName { get; set; } = string.Empty;
     public int JobCount { get; set; }
-    public int RegisteredQuantity { get; set; }
+    public long RegisteredQuantity { get; set; }
     public int CompletedCount { get; set; }
     public int CancelledCount { get; set; }
     public int FailedCount { get; set; }
@@ -238,8 +238,8 @@ public sealed class LabelStat
 {
     public string LabelName { get; set; } = string.Empty;
     public int JobCount { get; set; }
-    public int RegisteredQuantity { get; set; }
-    public int TotalPages { get; set; }
+    public long RegisteredQuantity { get; set; }
+    public long TotalPages { get; set; }
     public int CompletedCount { get; set; }
     public int AbnormalCount { get; set; }
     public DateTime? LastPrintedAtUtc { get; set; }

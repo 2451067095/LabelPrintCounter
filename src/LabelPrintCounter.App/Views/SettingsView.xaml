@@ -78,9 +78,12 @@
                             <TextBox x:Name="CacheRetentionBox" Width="60" Margin="0,0,10,8" VerticalContentAlignment="Center"/>
                             <Button x:Name="CleanCacheButton" Content="立即清理所选" Style="{StaticResource SecondaryButton}"
                                     Click="CleanCacheNow_Click" Margin="0,0,12,8"/>
+                            <Button x:Name="ClearRuntimeCacheButton" Content="清除运行缓存（保留业务数据）" Style="{StaticResource SecondaryButton}"
+                                    Click="ClearRuntimeCache_Click" Margin="0,0,12,8"
+                                    ToolTip="立即删除已归档日志（app-*.log、stats-*.log）、旧单文件解压缓存、诊断临时目录，压缩 SQLite WAL，并清理内存缓存；保留当前 app.log/stats.log、全部历史任务/异常/审核数据和设置。"/>
                         </WrapPanel>
                         <WrapPanel Margin="0,0,0,4">
-                            <TextBlock Text="业务数据清理范围（可选）" Style="{StaticResource SubtitleStyle}" VerticalAlignment="Center" Margin="0,0,10,6"/>
+                            <TextBlock Text="业务数据清理范围（默认全部开启）" Style="{StaticResource SubtitleStyle}" VerticalAlignment="Center" Margin="0,0,10,6"/>
                             <CheckBox x:Name="CleanHistoryCheck" Content="历史记录 / 统计分析（终态任务）" Margin="0,0,14,6"
                                       ToolTip="清理早于业务数据保留天数的终态历史任务；统计分析由这些记录实时汇总，清理后统计同步减少。进行中任务永不清理。"/>
                             <CheckBox x:Name="CleanEventsCheck" Content="异常记录" Margin="0,0,14,6"
@@ -90,18 +93,20 @@
                         </WrapPanel>
                         <WrapPanel Margin="0,0,0,4">
                             <CheckBox x:Name="AutoCleanBusinessCheck" Content="自动清理业务数据（按上方勾选范围，启动/每 6 小时）" Margin="0,0,18,6"
-                                      ToolTip="与日志/缓存自动清理相互独立；业务范围默认不勾选，不勾选时不会删除任何历史/异常/审核数据。保存设置本身不会立即删除业务数据。"/>
+                                      ToolTip="与日志/缓存自动清理相互独立；默认开启并按上方勾选范围清理超过 30 天的历史/异常/审核数据。取消勾选对应范围后不会删除该类数据；保存设置本身不会立即删除业务数据。"/>
                             <CheckBox x:Name="BackupBeforeCleanupCheck" Content="清理前备份数据库（保留最近 5 份）" Margin="0,0,18,6"
                                       ToolTip="清理业务数据前用 SQLite 在线备份到数据目录 backups\，保留最近 5 份；备份失败会取消此次业务数据清理。恢复方法：退出程序后，用备份文件替换 labelprintcounter.db（同时删除 -wal/-shm）。"/>
                         </WrapPanel>
                         <WrapPanel Margin="0,0,0,6">
                             <TextBlock Text="业务数据保留天数" Style="{StaticResource SubtitleStyle}" VerticalAlignment="Center" Margin="0,0,6,0"/>
                             <TextBox x:Name="DataRetentionBox" Width="60" Margin="0,0,8,0" VerticalContentAlignment="Center"/>
-                            <TextBlock Text="天（1–3650，仅在勾选业务数据范围时生效）" Style="{StaticResource SubtitleStyle}" VerticalAlignment="Center"/>
+                            <TextBlock Text="天（默认 30；1–3650，仅在勾选业务数据范围时生效）" Style="{StaticResource SubtitleStyle}" VerticalAlignment="Center"/>
                         </WrapPanel>
                         <TextBlock x:Name="CacheCleanupStatusText" Style="{StaticResource SubtitleStyle}" TextWrapping="Wrap" Margin="0,0,0,4"/>
                         <TextBlock Style="{StaticResource SubtitleStyle}" TextWrapping="Wrap" Margin="0,0,0,2"
-                                   Text="日志/缓存与业务数据分开设置保留天数，自动清理也分为“日志/缓存”和“业务数据”两个独立开关；业务数据范围默认不勾选，不勾选则不会自动删除任何历史、异常或审核数据。为避免误删，保存设置只立即清理日志/缓存，不直接删除业务数据；业务数据将在下次启动或每 6 小时自动清理，或点击“立即清理所选”立即执行（先预览确认）。勾选“清理前备份数据库”时，确实有业务数据将删除的情况下会先备份到数据目录 backups\（保留最近 5 份），备份失败则取消此次业务清理；清理仍不可恢复，建议保留备份。删除历史任务会同时删除其审核记录，异常事件保留但解除关联；进行中任务及其事件/审核记录永不清理；统计分析无单独缓存，随历史任务清理同步减少（异常/审核清理不改变统计数据）。"/>
+                                   Text="默认运行统计：程序无需管理员权限，每分钟自动向 logs\stats-YYYYMMDD.log 写入一行 [STATS]（轮询/写库次数、活动任务、WPS/Office 上下文、CPU/内存、日志/数据库/WAL/诊断临时文件大小）；该文件纳入日志保留期、诊断包和“清除运行缓存”。"/>
+                        <TextBlock Style="{StaticResource SubtitleStyle}" TextWrapping="Wrap" Margin="0,0,0,2"
+                                   Text="默认开启日志/缓存保留 7 天与业务数据保留 30 天自动清理：历史记录/统计分析、异常记录、审核/修改记录默认全部勾选，自动清理业务数据默认开启，清理前默认备份数据库（保留最近 5 份）。普通打印任务无需长期保留历史，可按现场需要调整范围/天数或取消对应勾选。为避免误删，保存设置只立即清理日志/缓存，不直接删除业务数据；业务数据将在下次启动或每 6 小时自动清理，或点击“立即清理所选”立即执行（先预览确认）。勾选“清理前备份数据库”时，确实有业务数据将删除的情况下会先备份到数据目录 backups\（保留最近 5 份），备份失败则取消此次业务清理；清理仍不可恢复，建议保留备份。删除历史任务会同时删除其审核记录，异常事件保留但解除关联；进行中任务及其事件/审核记录永不清理；统计分析无单独缓存，随历史任务清理同步减少（异常/审核清理不改变统计数据）。"/>
                     </StackPanel>
                 </Border>
 
@@ -212,17 +217,21 @@
                                        Margin="0,8,0,8" Text="正在读取诊断信息…"/>
                             <WrapPanel>
                                 <Button Content="刷新诊断" Style="{StaticResource SecondaryButton}" Click="RefreshDiagnostics_Click" Margin="0,0,8,6"/>
+                                <Button Content="打开日志目录" Style="{StaticResource SecondaryButton}" Click="OpenLogFolder_Click" Margin="0,0,8,6"/>
+                                <Button Content="导出诊断包" Style="{StaticResource SecondaryButton}" Click="ExportDiagnostics_Click" Margin="0,0,8,6"/>
                                 <Button x:Name="EnableLogButton" Content="启用打印操作日志" Style="{StaticResource SecondaryButton}"
                                         Click="EnableLog_Click" Margin="0,0,8,6"/>
                                 <Button Content="以管理员身份重新启动" Style="{StaticResource SecondaryButton}"
                                         Click="RestartAdmin_Click" Margin="0,0,8,6"/>
                             </WrapPanel>
                             <TextBlock TextWrapping="Wrap" Style="{StaticResource SubtitleStyle}" Margin="0,2,0,12"
-                                       Text="打印操作日志默认关闭，启用需要管理员权限；未启用时仍可轮询打印队列，但无法补录轮询间隙中消失的任务。"/>
+                                       Text="“导出诊断包”会打包运行日志、数据库快照、近期任务/异常 CSV、模板识别与开机自启状态，可直接发给技术支持排查；不会包含文件内容或密码。"/>
+                            <TextBlock TextWrapping="Wrap" Style="{StaticResource SubtitleStyle}" Margin="0,2,0,12"
+                                       Text="启动时自动请求管理员授权并试读操作日志。取消后继续监控队列，日志不可用时会提示。默认保留 307、805、372 和标准打印服务通道。"/>
 
                             <TextBlock Text="事件日志" FontSize="13.5" FontWeight="SemiBold"/>
                             <WrapPanel Margin="0,10,0,6">
-                                <CheckBox x:Name="EventLogEnabledCheck" Content="启用打印服务事件日志兜底/校验"
+                                <CheckBox x:Name="EventLogEnabledCheck" IsEnabled="False" Content="打印日志自动采集"
                                           Margin="0,0,22,8" VerticalAlignment="Center"/>
                                 <StackPanel Margin="0,0,18,6">
                                     <TextBlock Text="轮询间隔（毫秒，1000–300000）" Style="{StaticResource SubtitleStyle}" Margin="0,0,0,4"/>
@@ -251,7 +260,7 @@
                     <StackPanel>
                         <TextBlock Text="关于" FontSize="15" FontWeight="SemiBold"/>
                         <TextBlock TextWrapping="Wrap" Margin="0,8,0,0" LineHeight="21"
-                                   Text="标签打印记数 v1.8.4&#x0a;本地单机运行，数据保存在本机 SQLite。"/>
+                                   Text="标签打印记数 v1.8.10&#x0a;本地单机运行，数据保存在本机 SQLite。"/>
                     </StackPanel>
                 </Border>
             </StackPanel>

@@ -164,6 +164,12 @@ public partial class MainWindow : Window
 
     private async void HeaderTimer_Tick(object? sender, EventArgs e)
     {
+        // 窗口隐藏到托盘时不刷实时任务界面，避免 5 万张/天打印时后台无谓地每 2 秒查库、占用 UI 线程。
+        if (!IsVisible)
+        {
+            return;
+        }
+
         UpdateHeader();
         if (_activeKey != "live" || _activeView is null || _refreshing)
         {
@@ -337,7 +343,8 @@ public partial class MainWindow : Window
         }
 
         // 首次关闭时询问一次：继续托盘监控还是退出程序；选择会记住，之后可在设置页修改。
-        if (!_services.Settings.CloseActionChosen && _services.Settings.MinimizeToTrayOnClose)
+        // 即使旧配置里“关闭窗口时最小化到托盘”为未勾选，也先询问一次，避免用户以为还在监控。
+        if (!_services.Settings.CloseActionChosen)
         {
             e.Cancel = true;
             if (_closePromptOpen)
@@ -402,8 +409,59 @@ public partial class MainWindow : Window
             return;
         }
 
-        app.MarkExiting();
-        _ = Dispatcher.BeginInvoke(new Action(app.ExitApplication), DispatcherPriority.Background);
+        // 旧配置可能已勾选“关闭即退出”（CloseActionChosen=true 且 MinimizeToTrayOnClose=false）。
+        // 关闭前再确认一次，避免监控软件被无意关掉后漏记打印任务。
+        e.Cancel = true;
+        if (_closePromptOpen)
+        {
+            return;
+        }
+
+        _closePromptOpen = true;
+        try
+        {
+            var exitChoice = MessageBox.Show(
+                this,
+                "当前设置为“关闭窗口即退出”，退出后将停止监控，期间打印的标签不会被记录。\r\n\r\n" +
+                "是(Y)：改为最小化到托盘，继续监控并记录打印任务\r\n" +
+                "否(N)：退出程序，不再监控\r\n" +
+                "取消：返回窗口\r\n\r\n" +
+                "之后可在“设置 → 监控与启动”中修改此行为。",
+                "关闭标签打印记数",
+                MessageBoxButton.YesNoCancel,
+                MessageBoxImage.Warning,
+                MessageBoxResult.Yes);
+            if (exitChoice == MessageBoxResult.Cancel)
+            {
+                return;
+            }
+
+            if (exitChoice == MessageBoxResult.Yes)
+            {
+                _services.Settings.MinimizeToTrayOnClose = true;
+                _services.Settings.CloseActionChosen = true;
+                try
+                {
+                    await _services.SettingsService.SaveAsync(_services.Settings, CancellationToken.None);
+                }
+                catch (Exception ex)
+                {
+                    _services.Logger.Error("保存关闭行为设置失败", ex);
+                }
+
+                Hide();
+                app.NotifyMinimizedToTray();
+                return;
+            }
+
+            e.Cancel = false;
+            app.MarkExiting();
+            _ = Dispatcher.BeginInvoke(new Action(app.ExitApplication), DispatcherPriority.Background);
+        }
+        finally
+        {
+            _closePromptOpen = false;
+        }
     }
 
     private void Window_StateChanged(object? sender, EventArgs e)

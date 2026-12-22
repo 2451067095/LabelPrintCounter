@@ -56,6 +56,19 @@ public sealed class DataCleanupService
     }
 
     /// <summary>
+    /// 清除运行缓存时顺带压缩 WAL 并刷新 SQLite 查询规划统计；不删除任何业务记录。
+    /// 活跃连接仍可正常读写，TRUNCATE 在忙时可能只做部分截断，不影响数据一致性。
+    /// </summary>
+    public string CheckpointAndOptimize()
+    {
+        using var connection = _factory.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;";
+        command.ExecuteNonQuery();
+        return "SQLite WAL 已压缩并优化查询统计";
+    }
+
+    /// <summary>
     /// 使用 SQLite 在线备份把当前数据库完整复制到指定文件（包括 WAL 中尚未 checkpoint 的内容）。
     /// 目标文件必须不存在或为空；失败时抛出异常，由调用方决定是否中止清理。
     /// </summary>

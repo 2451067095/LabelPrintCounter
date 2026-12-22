@@ -4,7 +4,7 @@
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
     <security>
       <requestedPrivileges xmlns="urn:schemas-microsoft-com:asm.v3">
-        <!-- 不强制提权：标准用户也可读取队列；事件日志启用等操作由界面引导用户以管理员身份重启。 -->
+        <!-- 主程序在单实例和数据初始化前使用 runas 请求授权，取消后保留队列监控。 -->
         <requestedExecutionLevel level="asInvoker" uiAccess="false" />
       </requestedPrivileges>
     </security>

@@ -54,13 +54,14 @@ public partial class App : Application
     private RegisteredWaitHandle? _showWindowWait;
     private bool _ownsMutex;
     private bool _trayHintShown;
-    private readonly List<string> _closedOlderVersions = new();
+
     private volatile bool _showWindowRequested;
     private AppServices? _services;
     private MainWindow? _mainWindow;
     private TrayIconService? _tray;
     private FileLogger? _logger;
     private System.Threading.Timer? _cacheCleanupTimer;
+    private OperationalStatsLogger? _statsLogger;
     private OfficeContextTracker? _officeContextTracker;
     private WpsBridgeService? _wpsBridge;
 
@@ -105,12 +106,19 @@ public partial class App : Application
 
         try
         {
-            var elevatedRelaunch = e.Args.Any(a => string.Equals(a, "--elevated-relaunch", StringComparison.OrdinalIgnoreCase));
-            if (!elevatedRelaunch)
+            var startup = await AdministratorStartup.BeginAsync(e.Args);
+            if (startup.Exit)
             {
-                // 升级场景：旧版仍在托盘运行时，主动关闭旧版实例，再启动新版。
-                // 旧版（如 v1.6.4）界面可能显示 1.6.x 的旧版本号；不关闭它就会被误认为“新版变成了旧版”。
-                TryCloseOlderInstances();
+                Shutdown(startup.Code);
+                return;
+            }
+            var elevatedRelaunch = e.Args.Any(a => string.Equals(a, "--elevated-relaunch", StringComparison.OrdinalIgnoreCase));
+            if (!elevatedRelaunch && OlderInstanceIsRunning())
+            {
+                MessageBox.Show("检测到旧版本正在运行。请等打印结束后从托盘退出旧版，再打开新版。", "标签打印记数",
+                    MessageBoxButton.OK, MessageBoxImage.Information);
+                Shutdown();
+                return;
             }
 
             var instanceAcquired = TryAcquireSingleInstance(elevatedRelaunch);
@@ -156,10 +164,8 @@ public partial class App : Application
             Directory.CreateDirectory(paths.LogDirectory);
             _logger = new FileLogger(Path.Combine(paths.LogDirectory, "app.log"));
             _logger.Info("启动阶段：路径与日志已初始化");
-            if (_closedOlderVersions.Count > 0)
-            {
-                _logger.Info("启动时已关闭旧版实例：" + string.Join("、", _closedOlderVersions));
-            }
+            if (startup.Notice.Length > 0) _logger.Info(startup.Notice);
+
             if (_showWindowEvent is not null)
             {
                 _logger.Info("单实例唤醒事件已注册");
@@ -184,6 +190,15 @@ public partial class App : Application
             var settingsService = new SettingsService(settingsRepository, paths);
             var settings = await settingsService.LoadAsync();
             _logger.Info("启动阶段：设置已加载");
+            var eventLogSource = new PrintServiceEventLogSource();
+            PrintLogPolicy.Apply(settings);
+            string? logWarning = null;
+            if (!e.Args.Contains("--export-diagnostics", StringComparer.OrdinalIgnoreCase))
+            {
+                var check = await PrintLogPolicy.EnsureAsync(eventLogSource, settings.EventLog, CancellationToken.None);
+                _logger.Info(check.Message);
+                if (!check.Success) logWarning = check.Message;
+            }
             var startHidden = settings.StartMinimized ||
                               e.Args.Any(a => string.Equals(a, "--minimized", StringComparison.OrdinalIgnoreCase));
 
@@ -214,7 +229,6 @@ public partial class App : Application
             }
 
             var collector = new WinSpoolPrinterCollector();
-            var eventLogSource = new PrintServiceEventLogSource();
             var notifier = new UiNotifier();
             var monitor = new PrintMonitorService(
                 collector,
@@ -228,7 +242,7 @@ public partial class App : Application
                 notifier,
                 new SystemClock(),
                 settings,
-                new OfficeTemplateResolver(officeContextTracker));
+            new OfficeTemplateResolver(officeContextTracker, _logger.Info));
             await monitor.InitializeAsync();
             _logger.Info("启动阶段：监控服务已初始化");
 
@@ -261,6 +275,10 @@ public partial class App : Application
                 {
                     _logger.Info("开机自启项同步失败：" + startupSyncMessage);
                 }
+                else
+                {
+                    _logger.Info("开机自启项同步：" + startupSyncMessage);
+                }
             }
             catch (Exception ex)
             {
@@ -282,6 +300,27 @@ public partial class App : Application
                 TimeSpan.FromHours(6),
                 TimeSpan.FromHours(6));
 
+            // 技术支持/现场排查：--export-diagnostics <zip 路径>，不创建窗口与托盘，导出后退出。
+            // 用法：标签打印记数.exe --minimized --export-diagnostics "D:\logs\诊断包.zip"
+            var diagnosticsIndex = Array.IndexOf(e.Args, "--export-diagnostics");
+            if (diagnosticsIndex >= 0 && diagnosticsIndex + 1 < e.Args.Length)
+            {
+                var diagnosticsPath = e.Args[diagnosticsIndex + 1];
+                try
+                {
+                    _logger.Info("诊断导出：开始 → " + diagnosticsPath);
+                    var exported = new DiagnosticsExportService(services).Export(diagnosticsPath);
+                    _logger.Info("诊断导出完成：" + exported);
+                }
+                catch (Exception ex)
+                {
+                    _logger.Error("诊断导出失败", ex);
+                }
+
+                Shutdown(0);
+                return;
+            }
+
             var mainWindow = new MainWindow(services);
             _logger.Info("启动阶段：主窗口已创建");
             _mainWindow = mainWindow;
@@ -291,7 +330,12 @@ public partial class App : Application
             notifier.NotificationReceived += OnNotificationReceived;
 
             host.Start();
+            if (logWarning is not null)
+                MessageBox.Show(logWarning + "\r\n可在设置中查看读取状态并重试。",
+                    "打印日志未就绪", MessageBoxButton.OK, MessageBoxImage.Warning);
             _logger.Info("启动阶段：后台监控已启动");
+            _statsLogger = new OperationalStatsLogger(_services);
+            _logger.Info("启动阶段：运行统计日志已启动（默认开启，每分钟写入 logs\\stats-YYYYMMDD.log）");
             if (!startHidden || _showWindowRequested)
             {
                 _showWindowRequested = false;
@@ -382,6 +426,16 @@ public partial class App : Application
 
         try
         {
+            _statsLogger?.Dispose();
+        }
+        catch
+        {
+        }
+
+        _statsLogger = null;
+
+        try
+        {
             var stopTask = _services?.Host?.StopAsync();
             stopTask?.Wait(4000);
         }
@@ -456,89 +510,38 @@ public partial class App : Application
         base.OnSessionEnding(e);
     }
 
-    /// <summary>
-    /// 启动前关闭仍在运行的旧版 LabelPrintCounter 实例（v1.6.x/v1.8.3 等）。
-    /// 旧版界面可能显示更早的版本号，且旧版单实例会拦截新版启动；自动关闭可让双击新版直接看到新版界面。
-    /// 仅关闭“属于本软件且文件版本低于当前版本”的进程；同版本由单实例唤醒处理，不在此关闭。
-    /// </summary>
-    private void TryCloseOlderInstances()
+    // 管理员进程不应强行结束旧版本及其子进程，避免中断数据库写入或尚未登记的打印任务。
+    private static bool OlderInstanceIsRunning()
     {
         if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("LABELPRINTCOUNTER_INSTANCE_SUFFIX")))
+            return false;
+        using var current = Process.GetCurrentProcess();
+        var version = Assembly.GetExecutingAssembly().GetName().Version;
+        foreach (var name in new[] { "标签打印记数", "LabelPrintCounter" })
         {
-            return;
-        }
-
-        try
-        {
-            var currentVersion = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 8, 4, 0);
-            var candidates = new List<(int Pid, Version Version)>();
-            foreach (var processName in new[] { "标签打印记数", "LabelPrintCounter" })
+            foreach (var process in Process.GetProcessesByName(name))
             {
-                foreach (var process in Process.GetProcessesByName(processName))
+                using (process)
                 {
                     try
                     {
-                        if (process.Id == Environment.ProcessId)
-                        {
-                            continue;
-                        }
-
+                        if (process.Id == current.Id || process.SessionId != current.SessionId) continue;
                         var path = process.MainModule?.FileName;
-                        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
-                        {
-                            continue;
-                        }
-
+                        if (string.IsNullOrEmpty(path)) continue;
                         var info = FileVersionInfo.GetVersionInfo(path);
-                        if (!Version.TryParse(info.FileVersion ?? string.Empty, out var version))
-                        {
-                            continue;
-                        }
-
-                        var product = (info.ProductName ?? string.Empty) + " " + (info.FileDescription ?? string.Empty);
-                        var isOurApp = product.Contains("标签打印记数", StringComparison.Ordinal) ||
-                                       path.Contains("LabelPrintCounter", StringComparison.OrdinalIgnoreCase);
-                        if (isOurApp && version < currentVersion)
-                        {
-                            candidates.Add((process.Id, version));
-                        }
+                        if (Version.TryParse(info.FileVersion, out var other) && other < version &&
+                            (info.ProductName?.Contains("标签打印记数", StringComparison.Ordinal) == true ||
+                             path.Contains("LabelPrintCounter", StringComparison.OrdinalIgnoreCase)))
+                            return true;
                     }
-                    catch
+                    catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
                     {
-                        // 进程可能刚退出或无权读取路径；忽略。
-                    }
-                    finally
-                    {
-                        process.Dispose();
+                        // 进程可能已退出，同版本仍由单实例互斥量保护。
                     }
                 }
-            }
-
-            foreach (var candidate in candidates.DistinctBy(c => c.Pid))
-            {
-                try
-                {
-                    using var oldProcess = Process.GetProcessById(candidate.Pid);
-                    oldProcess.Kill(entireProcessTree: true);
-                    oldProcess.WaitForExit(5000);
-                    _closedOlderVersions.Add($"{candidate.Version}（PID {candidate.Pid}）");
-                }
-                catch
-                {
-                    // 旧版可能已自行退出或权限不足；即使没关掉，新版本使用新单实例名称仍可正常启动。
-                }
-            }
-
-            if (_closedOlderVersions.Count > 0)
-            {
-                // 等待旧版释放打印队列/数据库句柄，再启动新版。
-                Thread.Sleep(800);
             }
         }
-        catch
-        {
-            // 旧版检测失败不应阻止新版启动。
-        }
+        return false;
     }
 
     private bool TryAcquireSingleInstance(bool elevatedRelaunch)

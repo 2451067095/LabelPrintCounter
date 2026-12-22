@@ -203,6 +203,48 @@ public sealed class WpsBridgeTests
     }
 
     [Fact]
+    public async Task BridgeService_MultiSelectedSheets_RecordsSelectedOrderForTemplateBatchMapping()
+    {
+        var root = CreateTempDirectory("wps-bridge-sheets");
+        var tracker = new OfficeContextTracker(TimeSpan.FromMilliseconds(100), TimeSpan.FromMinutes(2));
+        try
+        {
+            using var service = new WpsBridgeService(
+                tracker,
+                log: null,
+                jsAddonsDirectory: root,
+                forceWpsDetected: true);
+            service.Start(GetFreeLoopbackPort());
+            var status = service.GetStatus();
+            Assert.True(status.IsRunning, status.ServerError);
+
+            using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+            var selected = Uri.EscapeDataString("[\"产品甲OK\",\"产品乙OK\"]");
+            using var imageResponse = await client.GetAsync(
+                $"http://127.0.0.1:{status.Port}/office-context" +
+                "?bridgeId=labelprintcounterbridge&workbookName=" + Uri.EscapeDataString("多表标签.xlsx") +
+                "&sheetName=" + Uri.EscapeDataString("产品甲OK") +
+                "&selectedSheets=" + selected);
+            Assert.Equal(HttpStatusCode.OK, imageResponse.StatusCode);
+
+            var deadline = DateTime.UtcNow.AddSeconds(3);
+            while (DateTime.UtcNow < deadline && tracker.GetSnapshots().Count == 0)
+            {
+                await Task.Delay(50);
+            }
+
+            var snapshot = Assert.Single(tracker.GetSnapshots());
+            Assert.Equal("产品甲OK", snapshot.ActiveSheetName);
+            Assert.Equal(new[] { "产品甲OK", "产品乙OK" }, snapshot.EffectiveSelectedSheets.Select(sheet => sheet.Name).ToArray());
+        }
+        finally
+        {
+            tracker.Dispose();
+            TryDelete(root);
+        }
+    }
+
+    [Fact]
     public async Task BridgeService_RejectsForeignOrigin_AndEchoesLoopbackOrigin()
     {
         var root = CreateTempDirectory("wps-bridge-origin");

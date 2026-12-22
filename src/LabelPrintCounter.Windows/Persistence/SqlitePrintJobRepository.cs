@@ -18,7 +18,7 @@ public sealed class SqlitePrintJobRepository : IPrintJobRepository
     private const string JobColumns = """
         id, job_key, printer_name, printer_name_norm, job_id, document_name, template_name, user_name, machine_name,
         submitted_at_utc, first_seen_utc, last_updated_utc, disappeared_at_utc, ended_at_utc,
-        total_pages, pages_printed, pages_printed_peak, status, is_terminal,
+        total_pages, pages_printed, pages_printed_peak, status, is_terminal, copies, template_expected_pages,
         last_job_status_flags, last_printer_status_flags, job_size_bytes, port_name, driver_name, comment,
         category, category_source, registered_quantity, quantity_source, quantity_confidence, needs_review,
         is_reprint, reprint_of_job_id, had_interruption, recovered, deleting_seen, error_message, notes, source,
@@ -33,7 +33,7 @@ public sealed class SqlitePrintJobRepository : IPrintJobRepository
             INSERT INTO print_jobs (
                 job_key, printer_name, printer_name_norm, job_id, document_name, template_name, user_name, machine_name,
                 submitted_at_utc, first_seen_utc, last_updated_utc, disappeared_at_utc, ended_at_utc,
-                total_pages, pages_printed, pages_printed_peak, status, is_terminal,
+                total_pages, pages_printed, pages_printed_peak, status, is_terminal, copies, template_expected_pages,
                 last_job_status_flags, last_printer_status_flags, job_size_bytes, port_name, driver_name, comment,
                 category, category_source, registered_quantity, quantity_source, quantity_confidence, needs_review,
                 is_reprint, reprint_of_job_id, had_interruption, recovered, deleting_seen, error_message, notes, source,
@@ -41,7 +41,7 @@ public sealed class SqlitePrintJobRepository : IPrintJobRepository
             ) VALUES (
                 $job_key, $printer_name, $printer_name_norm, $job_id, $document_name, $template_name, $user_name, $machine_name,
                 $submitted_at_utc, $first_seen_utc, $last_updated_utc, $disappeared_at_utc, $ended_at_utc,
-                $total_pages, $pages_printed, $pages_printed_peak, $status, $is_terminal,
+                $total_pages, $pages_printed, $pages_printed_peak, $status, $is_terminal, $copies, $template_expected_pages,
                 $last_job_status_flags, $last_printer_status_flags, $job_size_bytes, $port_name, $driver_name, $comment,
                 $category, $category_source, $registered_quantity, $quantity_source, $quantity_confidence, $needs_review,
                 $is_reprint, $reprint_of_job_id, $had_interruption, $recovered, $deleting_seen, $error_message, $notes, $source,
@@ -75,6 +75,8 @@ public sealed class SqlitePrintJobRepository : IPrintJobRepository
                 disappeared_at_utc = $disappeared_at_utc,
                 ended_at_utc = $ended_at_utc,
                 total_pages = $total_pages,
+                copies = $copies,
+                template_expected_pages = $template_expected_pages,
                 pages_printed = $pages_printed,
                 pages_printed_peak = $pages_printed_peak,
                 status = $status,
@@ -344,8 +346,8 @@ public sealed class SqlitePrintJobRepository : IPrintJobRepository
         return new JobStatisticsSummary
         {
             JobCount = (int)reader.GetInt64(reader.GetOrdinal("job_count")),
-            RegisteredQuantity = (int)reader.GetInt64(reader.GetOrdinal("qty")),
-            TotalPages = (int)reader.GetInt64(reader.GetOrdinal("total_pages")),
+            RegisteredQuantity = reader.GetInt64(reader.GetOrdinal("qty")),
+            TotalPages = reader.GetInt64(reader.GetOrdinal("total_pages")),
             CompletedCount = (int)reader.GetInt64(reader.GetOrdinal("completed")),
             CompletedAfterRecoveryCount = (int)reader.GetInt64(reader.GetOrdinal("recovered")),
             CancelledCount = (int)reader.GetInt64(reader.GetOrdinal("cancelled")),
@@ -385,8 +387,8 @@ public sealed class SqlitePrintJobRepository : IPrintJobRepository
             {
                 Category = reader.GetString(0),
                 JobCount = (int)reader.GetInt64(1),
-                RegisteredQuantity = (int)reader.GetInt64(2),
-                TotalPages = (int)reader.GetInt64(3),
+                RegisteredQuantity = reader.GetInt64(2),
+                TotalPages = reader.GetInt64(3),
                 CompletedCount = (int)reader.GetInt64(4),
             });
         }
@@ -426,7 +428,7 @@ public sealed class SqlitePrintJobRepository : IPrintJobRepository
             {
                 PrinterName = reader.GetString(0),
                 JobCount = (int)reader.GetInt64(1),
-                RegisteredQuantity = (int)reader.GetInt64(2),
+                RegisteredQuantity = reader.GetInt64(2),
                 CompletedCount = (int)reader.GetInt64(3),
                 CancelledCount = (int)reader.GetInt64(4),
                 FailedCount = (int)reader.GetInt64(5),
@@ -473,8 +475,8 @@ public sealed class SqlitePrintJobRepository : IPrintJobRepository
             {
                 LabelName = reader.IsDBNull(0) ? string.Empty : reader.GetString(0),
                 JobCount = (int)reader.GetInt64(1),
-                RegisteredQuantity = (int)reader.GetInt64(2),
-                TotalPages = (int)reader.GetInt64(3),
+                RegisteredQuantity = reader.GetInt64(2),
+                TotalPages = reader.GetInt64(3),
                 CompletedCount = (int)reader.GetInt64(4),
                 AbnormalCount = (int)reader.GetInt64(5),
                 LastPrintedAtUtc = string.IsNullOrWhiteSpace(lastAt) ? null : UtcTime.Parse(lastAt),
@@ -571,6 +573,8 @@ public sealed class SqlitePrintJobRepository : IPrintJobRepository
             DisappearedAtUtc = SqliteValueHelpers.NullableUtc(reader, "disappeared_at_utc"),
             EndedAtUtc = SqliteValueHelpers.NullableUtc(reader, "ended_at_utc"),
             TotalPages = SqliteValueHelpers.Int(reader, "total_pages"),
+            Copies = SqliteValueHelpers.Int(reader, "copies"),
+            TemplateExpectedPages = SqliteValueHelpers.Int(reader, "template_expected_pages"),
             PagesPrinted = SqliteValueHelpers.Int(reader, "pages_printed"),
             PagesPrintedPeak = SqliteValueHelpers.Int(reader, "pages_printed_peak"),
             Status = SqliteValueHelpers.Enum<JobLifecycleState>(reader, "status"),
@@ -619,6 +623,8 @@ public sealed class SqlitePrintJobRepository : IPrintJobRepository
         SqliteValueHelpers.AddNullable(command, "$disappeared_at_utc", record.DisappearedAtUtc);
         SqliteValueHelpers.AddNullable(command, "$ended_at_utc", record.EndedAtUtc);
         command.Parameters.AddWithValue("$total_pages", record.TotalPages);
+        command.Parameters.AddWithValue("$copies", Math.Max(1, record.Copies));
+        command.Parameters.AddWithValue("$template_expected_pages", Math.Max(0, record.TemplateExpectedPages));
         command.Parameters.AddWithValue("$pages_printed", record.PagesPrinted);
         command.Parameters.AddWithValue("$pages_printed_peak", record.PagesPrintedPeak);
         command.Parameters.AddWithValue("$status", record.Status.ToString());

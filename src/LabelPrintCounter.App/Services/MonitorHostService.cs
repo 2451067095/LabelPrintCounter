@@ -116,8 +116,10 @@ public sealed class MonitorHostService
             // 有活动任务时自适应加快轮询：WPS 一次打印多份时页数会在短时间内快速更新并在结束后立刻从队列消失；
             // 仅靠默认 200ms 间隔容易只采到初始 TotalPages=1（旧版曾出现 800 张只登记 1 张）。
             // 队列空闲时仍按用户配置的间隔，避免无谓占用 CPU。
+            // v1.8.7：本地打印机的 15ms 峰值采样仍独立运行；主循环负责状态/模板/消失判定，
+            // 80ms 足够捕获任务生命周期，同时比 60ms 再降约 25% 采集/CPU 开销。
             var targetInterval = _monitor.HasActiveJobs
-                ? Math.Min(configuredInterval, 60)
+                ? Math.Min(configuredInterval, 80)
                 : configuredInterval;
             var elapsedMs = Environment.TickCount64 - cycleStartedAtMs;
             var delay = (int)Math.Clamp(targetInterval - elapsedMs, 50, 60_000);

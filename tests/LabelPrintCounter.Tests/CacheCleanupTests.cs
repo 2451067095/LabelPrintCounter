@@ -138,10 +138,10 @@ public sealed class CacheCleanupTests
         Assert.True(settings.AutoCleanBusinessEnabled);
         Assert.True(settings.BackupBeforeCleanup);
         Assert.False(settings.CloseActionChosen);
-        Assert.False(settings.CleanHistoryEnabled);
-        Assert.False(settings.CleanEventsEnabled);
-        Assert.False(settings.CleanAuditEnabled);
-        Assert.Equal(180, settings.DataRetentionDays);
+        Assert.True(settings.CleanHistoryEnabled);
+        Assert.True(settings.CleanEventsEnabled);
+        Assert.True(settings.CleanAuditEnabled);
+        Assert.Equal(30, settings.DataRetentionDays);
 
         settings.CacheRetentionDays = -5;
         settings.Normalize();
@@ -182,16 +182,112 @@ public sealed class CacheCleanupTests
         var dataClone = settings.Clone();
         dataClone.CleanHistoryEnabled = false;
         dataClone.CleanEventsEnabled = false;
-        dataClone.CleanAuditEnabled = true;
+        dataClone.CleanAuditEnabled = false;
         dataClone.DataRetentionDays = 90;
         Assert.True(settings.CleanHistoryEnabled);
         Assert.True(settings.CleanEventsEnabled);
-        Assert.False(settings.CleanAuditEnabled);
+        Assert.True(settings.CleanAuditEnabled);
         Assert.Equal(3650, settings.DataRetentionDays);
         Assert.False(dataClone.CleanHistoryEnabled);
         Assert.False(dataClone.CleanEventsEnabled);
-        Assert.True(dataClone.CleanAuditEnabled);
+        Assert.False(dataClone.CleanAuditEnabled);
         Assert.Equal(90, dataClone.DataRetentionDays);
+    }
+
+    [Fact]
+    public void CacheCleanup_IncludesDefaultStatsArchives_AndClearAllKeepsActiveLogsAndBusinessData()
+    {
+        var root = CreateTempDirectory("cache-runtime-clear");
+        try
+        {
+            var now = new DateTime(2026, 12, 17, 8, 0, 0, DateTimeKind.Utc);
+            var logs = Path.Combine(root, "logs");
+            var extractionRoot = Path.Combine(root, "extract", "LabelPrintCounter");
+            var currentDir = Path.Combine(extractionRoot, "current");
+            var oldDir = Path.Combine(extractionRoot, "old");
+            var diagnosticsBuild = Path.Combine(root, "diagnostics", "build-old");
+            Directory.CreateDirectory(logs);
+            Directory.CreateDirectory(currentDir);
+            Directory.CreateDirectory(oldDir);
+            Directory.CreateDirectory(diagnosticsBuild);
+
+            var appLog = Path.Combine(logs, "app.log");
+            var statsLog = Path.Combine(logs, "stats.log");
+            var oldAppArchive = Path.Combine(logs, "app-20261201.log");
+            var oldStatsArchive = Path.Combine(logs, "stats-20261201.log");
+            var recentStatsArchive = Path.Combine(logs, "stats-20261215.log");
+            var db = Path.Combine(root, "labelprintcounter.db");
+            File.WriteAllText(appLog, "active-app");
+            File.WriteAllText(statsLog, "[STATS] active");
+            File.WriteAllText(oldAppArchive, "old-app");
+            File.WriteAllText(oldStatsArchive, "old-stats");
+            File.WriteAllText(recentStatsArchive, "recent-stats");
+            File.WriteAllText(db, "business-data");
+            File.WriteAllText(Path.Combine(oldDir, "e_sqlite3.dll"), "old-extract");
+            File.WriteAllText(Path.Combine(currentDir, "e_sqlite3.dll"), "current-extract");
+            File.WriteAllText(Path.Combine(diagnosticsBuild, "partial.zip"), "temp");
+            File.SetLastWriteTimeUtc(oldAppArchive, now.AddDays(-9));
+            File.SetLastWriteTimeUtc(oldStatsArchive, now.AddDays(-9));
+            File.SetLastWriteTimeUtc(recentStatsArchive, now.AddDays(-2));
+            SetDirectoryWriteTime(oldDir, now.AddDays(-9));
+            SetDirectoryWriteTime(currentDir, now.AddDays(-30));
+            SetDirectoryWriteTime(diagnosticsBuild, now.AddDays(-9));
+
+            var portable = Path.Combine(extractionRoot, "previous", "data");
+            Directory.CreateDirectory(portable);
+            File.WriteAllText(Path.Combine(portable, "labelprintcounter.db"), "keep");
+            File.WriteAllText(Path.Combine(extractionRoot, "previous", "e_sqlite3.dll"), "old");
+            var service = new CacheCleanupService(logs, extractionRoot, currentDir);
+            var retentionResult = service.Cleanup(7, now);
+            Assert.Equal(2, retentionResult.LogFilesDeleted); // app-旧 + stats-旧
+            Assert.True(File.Exists(recentStatsArchive), "保留期内的 stats 归档应保留。");
+
+            var clearResult = service.ClearAllArchives();
+            Assert.Equal(1, clearResult.LogFilesDeleted); // 仅剩的 stats 归档
+            Assert.True(File.Exists(appLog), "当前 app.log 必须保留。");
+            Assert.True(File.Exists(statsLog), "当前 stats.log 必须保留。");
+            Assert.False(File.Exists(recentStatsArchive), "清除运行缓存不受保留期限制。");
+            Assert.True(File.Exists(db), "业务数据库不能被缓存清理删除。");
+            Assert.Equal("keep", File.ReadAllText(Path.Combine(portable, "labelprintcounter.db")));
+            Assert.True(Directory.Exists(currentDir), "当前解压目录必须保留。");
+            Assert.False(Directory.Exists(oldDir), "旧解压目录应被清除。");
+            Assert.False(Directory.Exists(diagnosticsBuild), "诊断临时目录应被清除。");
+        }
+        finally
+        {
+            TryDelete(root);
+        }
+    }
+
+    [Fact]
+    public void LogCacheMetrics_ReportsSizesArchivesAndLastStatsLine()
+    {
+        var root = CreateTempDirectory("log-metrics");
+        try
+        {
+            var paths = new AppPaths(root, Path.Combine(root, "exports"));
+            Directory.CreateDirectory(paths.LogDirectory);
+            Directory.CreateDirectory(Path.Combine(paths.DataDirectory, "diagnostics", "build-1"));
+            File.WriteAllBytes(Path.Combine(paths.LogDirectory, "app.log"), new byte[1024 * 1024]);
+            File.WriteAllText(Path.Combine(paths.LogDirectory, "stats.log"), "[STATS] first\r\n[STATS] last-line\r\n");
+            File.WriteAllText(Path.Combine(paths.LogDirectory, "stats-20261216.log"), "old");
+            File.WriteAllBytes(paths.DatabasePath, new byte[2 * 1024 * 1024]);
+            File.WriteAllBytes(paths.DatabasePath + "-wal", new byte[512 * 1024]);
+            File.WriteAllBytes(Path.Combine(paths.DataDirectory, "diagnostics", "build-1", "x.zip"), new byte[256 * 1024]);
+
+            var metrics = LogCacheMetricsCollector.Collect(paths);
+
+            Assert.True(metrics.AppLogMb >= 0.99 && metrics.AppLogMb <= 1.01);
+            Assert.Equal(1, metrics.ArchiveCount);
+            Assert.True(metrics.DatabaseMb >= 1.99 && metrics.DatabaseMb <= 2.01);
+            Assert.True(metrics.WalMb >= 0.49 && metrics.WalMb <= 0.51);
+            Assert.True(metrics.DiagnosticsTempMb >= 0.24 && metrics.DiagnosticsTempMb <= 0.26);
+            Assert.Contains("last-line", metrics.LastStatsLine);
+        }
+        finally
+        {
+            TryDelete(root);
+        }
     }
 
     private static string CreateTempDirectory(string tag)

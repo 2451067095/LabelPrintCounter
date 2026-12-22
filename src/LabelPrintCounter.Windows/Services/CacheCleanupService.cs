@@ -76,6 +76,7 @@ public sealed class CacheCleanupService
 
         CleanupLogArchives(cutoff, ref logFilesDeleted, ref bytesFreed, ref errors);
         CleanupExtractionCache(cutoff, ref cacheDirectoriesDeleted, ref bytesFreed, ref errors);
+        CleanupDiagnosticsTemp(cutoff, ref cacheDirectoriesDeleted, ref bytesFreed, ref errors);
 
         return new CacheCleanupResult
         {
@@ -87,7 +88,30 @@ public sealed class CacheCleanupService
         };
     }
 
-    private void CleanupLogArchives(DateTime cutoffUtc, ref int deleted, ref long bytesFreed, ref int errors)
+    /// <summary>
+    /// “清除运行缓存”按钮使用：不等待保留期，立即删除所有日志归档（app-*.log / stats-*.log）、
+    /// 旧单文件解压缓存与诊断临时目录；保留当前活动的 app.log、stats.log 与全部业务数据。
+    /// </summary>
+    public CacheCleanupResult ClearAllArchives()
+    {
+        var logFilesDeleted = 0;
+        var cacheDirectoriesDeleted = 0;
+        var errors = 0;
+        long bytesFreed = 0;
+        CleanupLogArchives(DateTime.MaxValue, ref logFilesDeleted, ref bytesFreed, ref errors, force: true);
+        CleanupExtractionCache(DateTime.MaxValue, ref cacheDirectoriesDeleted, ref bytesFreed, ref errors, force: true);
+        CleanupDiagnosticsTemp(DateTime.MaxValue, ref cacheDirectoriesDeleted, ref bytesFreed, ref errors, force: true);
+        return new CacheCleanupResult
+        {
+            RetentionDays = 0,
+            LogFilesDeleted = logFilesDeleted,
+            CacheDirectoriesDeleted = cacheDirectoriesDeleted,
+            BytesFreed = bytesFreed,
+            Errors = errors,
+        };
+    }
+
+    private void CleanupLogArchives(DateTime cutoffUtc, ref int deleted, ref long bytesFreed, ref int errors, bool force = false)
     {
         try
         {
@@ -96,13 +120,16 @@ public sealed class CacheCleanupService
                 return;
             }
 
-            // 只处理按日轮转的归档 app-YYYYMMDD*.log；当前活动日志 app.log 不在此模式内。
-            foreach (var file in Directory.EnumerateFiles(_logDirectory, "app-*.log", SearchOption.TopDirectoryOnly))
+            // 只处理按日轮转的归档 app-YYYYMMDD*.log / stats-YYYYMMDD*.log；当前活动日志不在此模式内。
+            var archives = Directory.EnumerateFiles(_logDirectory, "app-*.log", SearchOption.TopDirectoryOnly)
+                .Concat(Directory.EnumerateFiles(_logDirectory, "stats-*.log", SearchOption.TopDirectoryOnly))
+                .Distinct(StringComparer.OrdinalIgnoreCase);
+            foreach (var file in archives)
             {
                 try
                 {
                     var info = new FileInfo(file);
-                    if (info.LastWriteTimeUtc >= cutoffUtc)
+                    if (!force && info.LastWriteTimeUtc >= cutoffUtc)
                     {
                         continue;
                     }
@@ -124,7 +151,7 @@ public sealed class CacheCleanupService
         }
     }
 
-    private void CleanupExtractionCache(DateTime cutoffUtc, ref int deleted, ref long bytesFreed, ref int errors)
+    private void CleanupExtractionCache(DateTime cutoffUtc, ref int deleted, ref long bytesFreed, ref int errors, bool force = false)
     {
         if (string.IsNullOrWhiteSpace(_extractionAppRoot) ||
             !Directory.Exists(_extractionAppRoot))
@@ -165,13 +192,64 @@ public sealed class CacheCleanupService
                         continue;
                     }
 
-                    if (GetNewestWriteTimeUtc(full) >= cutoffUtc)
+                    // 解压目录只应含可重建的程序文件。遇到 data、未知子目录、数据库或用户文件就跳过。
+                    if (Directory.EnumerateDirectories(full).Any() ||
+                        !File.Exists(Path.Combine(full, "e_sqlite3.dll")) ||
+                        Directory.EnumerateFiles(full).Any(path =>
+                            !path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) &&
+                            !string.Equals(Path.GetFileName(path), "标签打印记数.exe", StringComparison.OrdinalIgnoreCase)))
+                        continue;
+
+                    if (!force && GetNewestWriteTimeUtc(full) >= cutoffUtc)
                     {
                         continue;
                     }
 
                     var size = GetDirectorySize(full);
                     Directory.Delete(full, recursive: true);
+                    deleted++;
+                    bytesFreed += size;
+                }
+                catch
+                {
+                    errors++;
+                }
+            }
+        }
+        catch
+        {
+            errors++;
+        }
+    }
+
+    private void CleanupDiagnosticsTemp(DateTime cutoffUtc, ref int deleted, ref long bytesFreed, ref int errors, bool force = false)
+    {
+        try
+        {
+            // 诊断导出在数据目录\diagnostics 下临时构建；正常会自行清理，异常退出残留时由缓存清理兜底。
+            var dataDirectory = Path.GetDirectoryName(TrimEndSeparators(_logDirectory));
+            if (string.IsNullOrWhiteSpace(dataDirectory))
+            {
+                return;
+            }
+
+            var diagnosticsRoot = Path.Combine(dataDirectory, "diagnostics");
+            if (!Directory.Exists(diagnosticsRoot))
+            {
+                return;
+            }
+
+            foreach (var directory in Directory.EnumerateDirectories(diagnosticsRoot, "build-*", SearchOption.TopDirectoryOnly))
+            {
+                try
+                {
+                    if (!force && GetNewestWriteTimeUtc(directory) >= cutoffUtc)
+                    {
+                        continue;
+                    }
+
+                    var size = GetDirectorySize(directory);
+                    Directory.Delete(directory, recursive: true);
                     deleted++;
                     bytesFreed += size;
                 }

@@ -28,7 +28,8 @@ namespace LabelPrintCounter.Launcher
     /// </summary>
     internal static class Program
     {
-        private const string AppVersion = "__VERSION__";
+        private static readonly string AppVersion = "__VERSION__-" +
+            Assembly.GetExecutingAssembly().ManifestModule.ModuleVersionId.ToString("N");
         private const string PayloadResourceName = "payload.zip";
         private const string AppExeName = "标签打印记数.exe";
 
@@ -185,13 +186,13 @@ namespace LabelPrintCounter.Launcher
                     }
                 }
 
-                if (Directory.Exists(targetDir))
+                // 不递归删除损坏的缓存，保留可能共存的便携数据及未知文件。
+                Directory.CreateDirectory(targetDir);
+                foreach (string file in PayloadFiles)
                 {
-                    Directory.Delete(targetDir, true);
+                    File.Copy(Path.Combine(tempDir, file), Path.Combine(targetDir, file), true);
                 }
 
-                Directory.Move(tempDir, targetDir);
-                tempDir = null;
             }
             finally
             {
@@ -228,7 +229,10 @@ namespace LabelPrintCounter.Launcher
 
                     try
                     {
-                        if (Directory.Exists(Path.Combine(old.FullName, "data")))
+                        if ((old.Attributes & FileAttributes.ReparsePoint) != 0 ||
+                            old.GetDirectories().Length != 0 ||
+                            !File.Exists(Path.Combine(old.FullName, AppExeName)) ||
+                            Array.Exists(old.GetFiles(), f => Array.IndexOf(PayloadFiles, f.Name) < 0))
                         {
                             // 旧版本可能把便携数据回退在 <version>\data；保留数据目录，不能自动删除。
                             continue;

@@ -36,6 +36,26 @@ public sealed partial class PrintMonitorService
     private readonly Dictionary<string, EventLogWatermark> _watermarks = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<long> _observedThisCycle = new();
     private readonly HashSet<string> _reachablePrintersThisCycle = new(StringComparer.Ordinal);
+    private readonly Dictionary<long, DateTime> _lastActivePersistUtc = new();
+    private readonly Dictionary<long, DateTime> _lastTemplateAttemptUtc = new();
+    private readonly Dictionary<string, PrinterPersistState> _printerPersistStates = new(StringComparer.OrdinalIgnoreCase);
+    private volatile bool _clearRuntimeCachesRequested;
+
+    // 高负荷场景（每天 5 万张）下避免每 80ms 轮询都写库：
+    // - 活动任务：状态/模板/键变化立即写；仅页数增长时最多每 1 秒写一次，终态化时必写精确值；
+    // - 打印机状态：状态位变化立即写；否则最多每 15 秒写一次。
+    // 采集/内存/高频峰值追踪不受影响，因此不降低计数精度，只减少 SQLite 提交与 UI 读锁争用。
+    private static readonly TimeSpan ActivePersistInterval = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan PrinterPersistInterval = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan TemplateRetryInterval = TimeSpan.FromMilliseconds(500);
+    private static readonly TimeSpan OrphanedPrinterRecoveryInterval = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan OrphanedJobGrace = TimeSpan.FromMinutes(5);
+    private readonly HashSet<long> _absentAtDiscovery = new();
+    private readonly Dictionary<long, DateTime> _missingSince = new();
+    private DateTime _lastOrphanRecoveryUtc = DateTime.MinValue;
+    private long _activePersistCount;
+    private long _printerPersistCount;
+    private long _cycleCount;
 
     private AppSettings _settings;
     private IReadOnlyList<CategoryRule> _rules = Array.Empty<CategoryRule>();
@@ -54,6 +74,9 @@ public sealed partial class PrintMonitorService
     private DateTime? _lastSuccessfulCycleUtc;
     private DateTime? _lastEventPollUtc;
     private DateTime? _lastEventConsumedUtc;
+    private DateTime? _lastOperationalReadUtc;
+    private DateTime _nextEnableAttemptUtc;
+    private long _completedLogCount, _renderingLogCount, _failedLogCount;
     private int _lastCycleNewEvents;
     private int _lastMonitoredPrinterCount;
 
@@ -99,9 +122,16 @@ public sealed partial class PrintMonitorService
             _rules = await _ruleRepository.GetAllAsync(cancellationToken).ConfigureAwait(false);
             var activeJobs = await _jobs.GetActiveAsync(cancellationToken).ConfigureAwait(false);
             _active.Clear();
+            _absentAtDiscovery.Clear();
+            _missingSince.Clear();
+            _lastActivePersistUtc.Clear();
+            _lastTemplateAttemptUtc.Clear();
+            _printerPersistStates.Clear();
+            _lastOrphanRecoveryUtc = DateTime.MinValue;
             foreach (var job in activeJobs.Where(j => !j.IsTerminal))
             {
                 _active[job.Id] = job;
+                _lastActivePersistUtc[job.Id] = DateTime.MinValue;
             }
             _hasActiveJobs = _active.Count > 0;
 
@@ -117,6 +147,9 @@ public sealed partial class PrintMonitorService
             await RefreshEventLogHealthAsync(_settings, cancellationToken).ConfigureAwait(false);
 
             _initialized = true;
+            await RecoverOrphanedPrinterJobsAsync(_clock.UtcNow, startup: true, cancellationToken).ConfigureAwait(false);
+            _lastOrphanRecoveryUtc = _clock.UtcNow;
+            _hasActiveJobs = _active.Count > 0;
             RebuildHealth(_settings);
         }
         finally
@@ -195,9 +228,17 @@ public sealed partial class PrintMonitorService
     /// <summary>执行一次完整的采集、判定、补录与登记。</summary>
     public async Task RunCycleAsync(CancellationToken cancellationToken = default)
     {
+        Interlocked.Increment(ref _cycleCount);
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            if (_clearRuntimeCachesRequested)
+            {
+                _clearRuntimeCachesRequested = false;
+                _lastTemplateAttemptUtc.Clear();
+                if (_active.Count == 0) _recentTemplateBatchJobs.Clear();
+                if (_collector is IRuntimeCacheClearable clearable) clearable.ClearRuntimeCaches();
+            }
             if (!_initialized)
             {
                 throw new InvalidOperationException("PrintMonitorService.InitializeAsync 尚未调用。");
@@ -256,6 +297,7 @@ public sealed partial class PrintMonitorService
                                  _active.Values.Any(j =>
                                      !j.IsTerminal &&
                                      !_observedThisCycle.Contains(j.Id) &&
+                                     !_missingSince.ContainsKey(j.Id) &&
                                      _reachablePrintersThisCycle.Contains(JobIdentity.NormalizePrinter(j.PrinterName)));
             var pollDue = _lastEventPollUtc is null ||
                           (cycleNow - _lastEventPollUtc.Value).TotalMilliseconds >= settings.EventLogPollIntervalMs ||
@@ -271,6 +313,15 @@ public sealed partial class PrintMonitorService
             if (collection is not null && _lastQueueOk)
             {
                 await FinalizeMissingJobsAsync(cycleNow, cancellationToken).ConfigureAwait(false);
+            }
+
+            // 打印机在运行中被移除/卸载时，其活动任务不会再出现在任何队列中；每 5 分钟对照一次已安装打印机，
+            // 避免“僵尸活动任务”让程序永久停留在 80ms 活跃轮询并占满“实时任务”。
+            if (_active.Count > 0 &&
+                (cycleNow - _lastOrphanRecoveryUtc) >= OrphanedPrinterRecoveryInterval)
+            {
+                _lastOrphanRecoveryUtc = cycleNow;
+                await RecoverOrphanedPrinterJobsAsync(cycleNow, startup: false, cancellationToken).ConfigureAwait(false);
             }
 
             _lastCycleAtUtc = _clock.UtcNow;
@@ -300,6 +351,17 @@ public sealed partial class PrintMonitorService
     /// <summary>当前是否有活动任务；供宿主在有活动任务时缩短轮询间隔，尽量完整捕获 WPS 多份任务的页数变化。</summary>
     public bool HasActiveJobs => _hasActiveJobs;
 
+    /// <summary>请求在下一轮循环中清理内存缓存（模板批次窗口/模板重试计时/打印机列表缓存），不触碰活动任务与业务数据。</summary>
+    public void ClearRuntimeCaches()
+    {
+        _clearRuntimeCachesRequested = true;
+    }
+
+    /// <summary>性能诊断计数：活动任务写库、打印机状态写库与轮询次数。</summary>
+    public long ActivePersistCount => Interlocked.Read(ref _activePersistCount);
+    public long PrinterPersistCount => Interlocked.Read(ref _printerPersistCount);
+    public long CycleCount => Interlocked.Read(ref _cycleCount);
+
     public MonitorHealth GetHealthSnapshot()
     {
         lock (_healthLock)
@@ -315,6 +377,10 @@ public sealed partial class PrintMonitorService
                 EventLogReadEnabled = _health.EventLogReadEnabled,
                 LastEventLogPollAtUtc = _health.LastEventLogPollAtUtc,
                 LastEventConsumedAtUtc = _health.LastEventConsumedAtUtc,
+                LastOperationalReadUtc = _health.LastOperationalReadUtc,
+                CompletedLogCount = _health.CompletedLogCount,
+                RenderingLogCount = _health.RenderingLogCount,
+                FailedLogCount = _health.FailedLogCount,
                 Issues = _health.Issues.ToList(),
                 CollectorFailures = _health.CollectorFailures.ToList(),
                 EventLogs = _health.EventLogs.ToList(),
@@ -343,7 +409,7 @@ public sealed partial class PrintMonitorService
             _reachablePrintersThisCycle.Add(normalizedPrinter);
 
             await ProcessPrinterStatusAsync(printer, now, cancellationToken).ConfigureAwait(false);
-            await _printers.UpsertAsync(printer, now, now, cancellationToken).ConfigureAwait(false);
+            await PersistPrinterIfNeededAsync(printer, now, cancellationToken).ConfigureAwait(false);
 
             foreach (var snapshotJob in printer.Jobs)
             {
@@ -352,9 +418,39 @@ public sealed partial class PrintMonitorService
                 if (record is not null && !record.IsTerminal)
                 {
                     _observedThisCycle.Add(record.Id);
+                    _missingSince.Remove(record.Id);
+                    _absentAtDiscovery.Remove(record.Id);
                 }
             }
         }
+    }
+
+    private async Task PersistPrinterIfNeededAsync(
+        PrinterSnapshot printer,
+        DateTime now,
+        CancellationToken cancellationToken)
+    {
+        var key = JobIdentity.NormalizePrinter(printer.PrinterName);
+        _printerPersistStates.TryGetValue(key, out var previous);
+        var statusChanged = previous is null ||
+                            previous.StatusFlags != printer.StatusFlags ||
+                            previous.IsOffline != printer.IsOffline ||
+                            previous.IsPaperOut != printer.IsPaperOut ||
+                            previous.IsDefault != printer.IsDefault;
+        var due = statusChanged || now - previous!.PersistedAtUtc >= PrinterPersistInterval;
+        if (!due)
+        {
+            return;
+        }
+
+        await _printers.UpsertAsync(printer, now, now, cancellationToken).ConfigureAwait(false);
+        _printerPersistStates[key] = new PrinterPersistState(
+            printer.StatusFlags,
+            printer.IsOffline,
+            printer.IsPaperOut,
+            printer.IsDefault,
+            now);
+        Interlocked.Increment(ref _printerPersistCount);
     }
 
     private async Task ProcessPrinterStatusAsync(
@@ -529,6 +625,7 @@ public sealed partial class PrintMonitorService
 
         await _jobs.InsertAsync(record, cancellationToken).ConfigureAwait(false);
         _active[record.Id] = record;
+        _lastActivePersistUtc[record.Id] = now;
 
         await InsertEventAsync(new PrintEventRecord
         {
@@ -540,7 +637,9 @@ public sealed partial class PrintMonitorService
             EventType = PrintEventType.Created,
             EventTimeUtc = now,
             Pages = record.PagesPrintedPeak > 0 ? record.PagesPrintedPeak : null,
-            Notes = $"发现任务，JobId={record.JobId}" + (templatePagesFallback ? "；打印队列未报告总页数，按模板页数估算" : string.Empty),
+            Notes = $"发现任务，JobId={record.JobId}" +
+                    (record.Copies > 1 ? $"；份数={record.Copies}" : string.Empty) +
+                    (templatePagesFallback ? "；打印队列未报告总页数，按模板页数估算" : string.Empty),
             Source = EventSource.Spooler,
             RecordedAtUtc = now,
         }, cancellationToken).ConfigureAwait(false);
@@ -581,6 +680,12 @@ public sealed partial class PrintMonitorService
         CancellationToken cancellationToken)
     {
         var previousState = record.Status;
+        var previousCopies = record.Copies;
+        var previousExpected = record.TemplateExpectedPages;
+        var previousJobKey = record.JobKey;
+        var previousTemplate = record.TemplateName;
+        var previousCategory = record.Category;
+        var previousCategorySource = record.CategorySource;
 
         if (!record.SubmittedAtUtc.HasValue && snapshot.SubmittedAtUtc.HasValue)
         {
@@ -638,9 +743,20 @@ public sealed partial class PrintMonitorService
 
         if (string.IsNullOrWhiteSpace(record.TemplateName))
         {
-            var templateResolution = await ResolveTemplateDetailedAsync(record, now, 0, cancellationToken)
-                .ConfigureAwait(false);
-            ApplyTemplateResolution(record, snapshot.TotalPages, snapshot.PagesPrinted, templateResolution);
+            // 模板解析失败时无需每 80ms 重试：模板窗口是打印前 10 秒，500ms 重试足够；
+            // 高负荷下大量 Excel/WPS 任务可显著减少快照遍历与匹配开销。
+            if (!_lastTemplateAttemptUtc.TryGetValue(record.Id, out var lastAttempt) ||
+                now - lastAttempt >= TemplateRetryInterval)
+            {
+                _lastTemplateAttemptUtc[record.Id] = now;
+                var templateResolution = await ResolveTemplateDetailedAsync(record, now, 0, cancellationToken)
+                    .ConfigureAwait(false);
+                ApplyTemplateResolution(record, snapshot.TotalPages, snapshot.PagesPrinted, templateResolution);
+                if (!string.IsNullOrWhiteSpace(record.TemplateName))
+                {
+                    _lastTemplateAttemptUtc.Remove(record.Id);
+                }
+            }
         }
 
         if (record.CategorySource != CategorySource.Manual)
@@ -657,8 +773,26 @@ public sealed partial class PrintMonitorService
                 BuildTransitionErrorMessage(printer, snapshot, newState, transition.Value));
         }
 
+        // 高频峰值（15ms 采样）也同步到活动任务，避免界面/中间状态只看到滞后的队列页数。
+        ApplyFastPagePeaks(record);
         PageCountResolver.ApplyAutomatic(record, PageCountResolver.ResolveProvisional(record));
-        await _jobs.UpdateAsync(record, cancellationToken).ConfigureAwait(false);
+
+        var stateChanged = newState != previousState;
+        var keyChanged = !string.Equals(previousJobKey, record.JobKey, StringComparison.Ordinal);
+        var templateChanged = !string.Equals(previousTemplate, record.TemplateName, StringComparison.Ordinal);
+        var categoryChanged =
+            !string.Equals(previousCategory, record.Category, StringComparison.Ordinal) ||
+            previousCategorySource != record.CategorySource;
+        var persistDue = stateChanged || keyChanged || templateChanged || categoryChanged ||
+                         previousCopies != record.Copies || previousExpected != record.TemplateExpectedPages ||
+                         !_lastActivePersistUtc.TryGetValue(record.Id, out var lastPersist) ||
+                         now - lastPersist >= ActivePersistInterval;
+        if (persistDue)
+        {
+            await _jobs.UpdateAsync(record, cancellationToken).ConfigureAwait(false);
+            _lastActivePersistUtc[record.Id] = now;
+            Interlocked.Increment(ref _activePersistCount);
+        }
 
         if (transition.HasValue && transition.Value.EventType.HasValue)
         {
@@ -870,7 +1004,8 @@ public sealed partial class PrintMonitorService
         {
             // 队列尚未报告页数；按模板页数兜底。若驱动把份数放在 DEVMODE（未展开页数），
             // 这里先把“每份页数 × 份数”作为初始总页数，避免后续误判为 1 张。
-            record.TotalPages = resolution.ExpectedPages.Value * Math.Max(1, record.Copies);
+            var expected = (long)resolution.ExpectedPages.Value * Math.Max(1, record.Copies);
+            record.TotalPages = expected >= int.MaxValue ? int.MaxValue : (int)expected;
         }
     }
 
@@ -1053,6 +1188,13 @@ public sealed partial class PrintMonitorService
                 continue;
             }
 
+            // 瞬时空队列不应吞掉后续进度。常规 80ms 轮询给予短暂的重现窗口。
+            if (job.EventLogOutcome == EventLogOutcome.None && now - job.LastUpdatedUtc < TimeSpan.FromSeconds(1))
+            {
+                _missingSince.TryAdd(job.Id, now);
+                if (now - _missingSince[job.Id] < TimeSpan.FromMilliseconds(250)) continue;
+            }
+
             await FinalizeTrackedJobAsync(
                 job,
                 eventTimeUtc: now,
@@ -1062,6 +1204,80 @@ public sealed partial class PrintMonitorService
                 eventTypeOverride: null,
                 extraNotes: "任务已从打印队列消失",
                 errorCode: $"JOB=0x{job.LastJobStatusFlags:X8};PRINTER=0x{job.LastPrinterStatusFlags:X8}",
+                errorDescription: null,
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// 把“打印机已不在本机”的活动任务归档为终态，避免历史僵尸任务永久占用活跃轮询。
+    /// 只处理已安装打印机列表中确实不存在的打印机；已安装但离线/忙碌的打印机不在此列。
+    /// </summary>
+    private async Task RecoverOrphanedPrinterJobsAsync(DateTime now, bool startup, CancellationToken cancellationToken)
+    {
+        if (_active.Count == 0)
+        {
+            return;
+        }
+
+        PrinterCollectionResult discovered;
+        try
+        {
+            discovered = await _collector.DiscoverAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch
+        {
+            return;
+        }
+
+        if (!discovered.SpoolerReachable || discovered.DiscoveredPrinterCount <= 0 ||
+            discovered.Failures.Count > 0 || discovered.Printers.Count != discovered.DiscoveredPrinterCount)
+        {
+            return;
+        }
+
+        var installed = discovered.Printers
+            .Select(printer => JobIdentity.NormalizePrinter(printer.PrinterName))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (installed.Count == 0)
+        {
+            return;
+        }
+
+        // 近期任务须两次完整枚举均缺失。超过一小时的旧记录可直接恢复。
+        _absentAtDiscovery.RemoveWhere(id => !_active.TryGetValue(id, out var item) ||
+            installed.Contains(JobIdentity.NormalizePrinter(item.PrinterName)));
+        var orphans = new List<PrintJobRecord>();
+        foreach (var item in _active.Values)
+        {
+            if (item.IsTerminal || installed.Contains(JobIdentity.NormalizePrinter(item.PrinterName))) continue;
+            var firstMiss = _absentAtDiscovery.Add(item.Id);
+            var age = now - item.LastUpdatedUtc;
+            if (age >= TimeSpan.FromHours(1) || (!firstMiss && age >= OrphanedJobGrace))
+                orphans.Add(item);
+        }
+        foreach (var job in orphans)
+        {
+            if (!_active.ContainsKey(job.Id) || job.IsTerminal)
+            {
+                continue;
+            }
+
+            await FinalizeTrackedJobAsync(
+                job,
+                eventTimeUtc: now,
+                nowUtc: now,
+                source: EventSource.Spooler,
+                sourceEventKey: null,
+                eventTypeOverride: null,
+                extraNotes: startup
+                    ? "启动恢复：打印机不在本机或已移除，任务自动归档"
+                    : "定时恢复：打印机不在本机或已移除，任务自动归档",
+                errorCode: "PRINTER_MISSING",
                 errorDescription: null,
                 cancellationToken: cancellationToken).ConfigureAwait(false);
         }
@@ -1092,6 +1308,10 @@ public sealed partial class PrintMonitorService
 
         await _jobs.UpdateAsync(job, cancellationToken).ConfigureAwait(false);
         _active.Remove(job.Id);
+        _missingSince.Remove(job.Id);
+        _absentAtDiscovery.Remove(job.Id);
+        _lastActivePersistUtc.Remove(job.Id);
+        _lastTemplateAttemptUtc.Remove(job.Id);
 
         await InsertEventAsync(new PrintEventRecord
         {
@@ -1396,6 +1616,8 @@ public sealed partial class PrintMonitorService
             {
                 _watermarks[pair.Key] = pair.Value;
             }
+            _renderingCopyHints.Clear();
+            _renderingCopyHints.AddRange((state.PendingCopies ?? new()).Where(h => h is { JobId: > 0, Copies: > 1 }));
         }
         catch (OperationCanceledException)
         {
@@ -1407,11 +1629,12 @@ public sealed partial class PrintMonitorService
         }
     }
 
-    private async Task SaveWatermarksAsync(CancellationToken cancellationToken)
+    private async Task SaveWatermarksAsync(Dictionary<string, EventLogWatermark> next, CancellationToken cancellationToken)
     {
         var state = new EventLogWatermarkState
         {
-            Logs = _watermarks.ToDictionary(p => p.Key, p => p.Value, StringComparer.OrdinalIgnoreCase),
+            Logs = next,
+            PendingCopies = _renderingCopyHints.ToList(),
         };
         var json = JsonSerializer.Serialize(state, WatermarkJsonOptions);
         await _settingsRepository.SetAsync(SettingsKeys.EventLogWatermarks, json, cancellationToken).ConfigureAwait(false);
@@ -1464,49 +1687,84 @@ public sealed partial class PrintMonitorService
             _lastLogHealth = result.Logs.ToList();
             _lastEventLogError = string.Empty;
 
-            var events = result.Events
-                .OrderBy(e => e.TimeCreatedUtc)
-                .ThenBy(e => e.LogName, StringComparer.OrdinalIgnoreCase)
-                .ThenBy(e => e.RecordId)
-                .ToList();
-
-            // 805（RenderJobDiag）给出份数，307 只给单份页数；先登记本批 805 提示，再给 307 匹配。
-            foreach (var rendering in events.Where(e => e.Role == PrintLogEventRole.Rendering))
+            var operation = FindHealth(settings.EventLog.OperationalLogName);
+            if (operation is { Exists: true, Enabled: false, IsAdministrator: true } &&
+                now >= _nextEnableAttemptUtc)
             {
-                RememberRenderingCopies(rendering);
+                _nextEnableAttemptUtc = now.AddMinutes(1);
+                var check = await PrintLogPolicy.EnsureAsync(_eventLog, settings.EventLog, cancellationToken)
+                    .ConfigureAwait(false);
+                if (!check.Success) _lastEventLogError = check.Message;
+                else _lastEventPollUtc = null; // 下一轮立即用真实查询读取，不能把配置成功当作采集成功。
             }
-
-            foreach (var logEvent in events)
+            if (result.Events.Count > request.MaxEvents)
+                throw new InvalidOperationException("日志源返回的记录超过单轮上限，保留原进度。");
+            var previousConsumed = _lastEventConsumedUtc;
+            var before = result.Events.Count == 0 || _renderingCopyHints.Count == 0 ? null : _renderingCopyHints.ToArray();
+            try
             {
-                if (logEvent.Role == PrintLogEventRole.Completed && logEvent.Copies is not > 1)
+                var events = result.Events
+                    .OrderBy(e => e.TimeCreatedUtc)
+                    .ThenBy(e => e.LogName, StringComparer.OrdinalIgnoreCase)
+                    .ThenBy(e => e.RecordId)
+                    .ToList();
+
+                // 307 可能是单份页数或已展开的页数，先关联同批的 805 份数。
+                foreach (var rendering in events.Where(e => e.Role == PrintLogEventRole.Rendering))
                 {
-                    var copies = TakeRenderingCopies(logEvent);
-                    if (copies is > 0)
+                    RememberRenderingCopies(rendering);
+                }
+
+                foreach (var logEvent in events)
+                {
+                    if (logEvent.Role == PrintLogEventRole.Completed && logEvent.Copies is not > 1)
                     {
-                        logEvent.Copies = copies;
+                        var copies = TakeRenderingCopies(logEvent);
+                        if (copies is > 0)
+                        {
+                            logEvent.Copies = copies;
+                        }
                     }
+
+                    await ProcessLogEventAsync(logEvent, now, cancellationToken).ConfigureAwait(false);
+                    processed++;
+                    if (!_lastEventConsumedUtc.HasValue || logEvent.TimeCreatedUtc > _lastEventConsumedUtc.Value)
+                    {
+                        _lastEventConsumedUtc = logEvent.TimeCreatedUtc;
+                    }
+
                 }
 
-                await ProcessLogEventAsync(logEvent, now, cancellationToken).ConfigureAwait(false);
-                processed++;
-                if (!_lastEventConsumedUtc.HasValue || logEvent.TimeCreatedUtc > _lastEventConsumedUtc.Value)
-                {
-                    _lastEventConsumedUtc = logEvent.TimeCreatedUtc;
-                }
+                if (events.Count != 0)
+                    _renderingCopyHints.RemoveAll(h => h.TimeUtc < events[^1].TimeCreatedUtc.AddMinutes(-30));
 
-                if (processed >= request.MaxEvents)
-                {
-                    break;
-                }
+                // 空轮询只更新内存。仅在位置变化或消费事件时写库，写入失败绝不提前推进。
+                var next = result.Watermarks;
+                if (processed > 0 || next.Count != _watermarks.Count ||
+                    next.Any(pair => !_watermarks.TryGetValue(pair.Key, out var saved) ||
+                                     saved.LastRecordId != pair.Value.LastRecordId))
+                    await SaveWatermarksAsync(next, cancellationToken).ConfigureAwait(false);
+
+                _watermarks.Clear();
+                foreach (var pair in next) _watermarks[pair.Key] = pair.Value;
+                if (PrintLogPolicy.Readable(operation) &&
+                    next.TryGetValue(settings.EventLog.OperationalLogName, out var current) &&
+                    current.LastCheckedAtUtc == now)
+                    _lastOperationalReadUtc = now;
+                _completedLogCount += events.Count(e => e.EventId == 307);
+                _renderingLogCount += events.Count(e => e.EventId == 805);
+                _failedLogCount += events.Count(e => e.EventId == 372);
             }
-
-            _watermarks.Clear();
-            foreach (var pair in result.Watermarks)
+            catch
             {
-                _watermarks[pair.Key] = pair.Value;
+                _lastEventConsumedUtc = previousConsumed;
+                if (result.Events.Count != 0)
+                {
+                    _renderingCopyHints.Clear();
+                    if (before is not null) _renderingCopyHints.AddRange(before);
+                }
+                throw;
             }
-
-            await SaveWatermarksAsync(cancellationToken).ConfigureAwait(false);
             return processed;
         }
         catch (OperationCanceledException)
@@ -1612,8 +1870,8 @@ public sealed partial class PrintMonitorService
                         Title = "打印操作日志未启用",
                         Detail = "事件日志补录不可用，轮询未捕获的任务无法补录。",
                         SuggestedAction = operational.IsAdministrator
-                            ? "在“设置”页点击“启用打印操作日志”。"
-                            : "打印操作日志默认关闭，需要管理员权限。请点击“以管理员身份重新启动”，再到“设置”页启用。",
+                            ? "程序会自动重试，也可在设置中手动启用。"
+                            : "请重新启动并同意管理员授权，或请管理员启用操作日志。",
                     });
                 }
 
@@ -1668,6 +1926,10 @@ public sealed partial class PrintMonitorService
             EventLogReadEnabled = settings.EventLogEnabled,
             LastEventLogPollAtUtc = _lastEventPollUtc,
             LastEventConsumedAtUtc = _lastEventConsumedUtc,
+            LastOperationalReadUtc = _lastOperationalReadUtc,
+            CompletedLogCount = _completedLogCount,
+            RenderingLogCount = _renderingLogCount,
+            FailedLogCount = _failedLogCount,
             Issues = ordered,
             CollectorFailures = _lastFailures.ToList(),
             EventLogs = _lastLogHealth.ToList(),
@@ -1689,4 +1951,11 @@ public sealed partial class PrintMonitorService
     {
         public uint Flags { get; set; }
     }
+
+    private sealed record PrinterPersistState(
+        uint StatusFlags,
+        bool IsOffline,
+        bool IsPaperOut,
+        bool IsDefault,
+        DateTime PersistedAtUtc);
 }

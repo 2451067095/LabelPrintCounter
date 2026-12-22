@@ -11,9 +11,15 @@ namespace LabelPrintCounter.Windows.Printing;
 /// Windows Print Spooler 采集器。使用 EnumPrinters（发现）、OpenPrinter + GetPrinter（实时状态）
 /// 与 EnumJobs(Level=2, JOB_INFO_2)（任务队列）。所有结构体/函数出处见 README。
 /// </summary>
-public sealed class WinSpoolPrinterCollector : IPrinterCollector, IJobPagePeakSource
+public sealed class WinSpoolPrinterCollector : IPrinterCollector, IJobPagePeakSource, IRuntimeCacheClearable
 {
     private readonly FastJobPagePeakTracker _peakTracker = new();
+    private readonly object _enumerationGate = new();
+    private readonly Dictionary<string, DateTime> _lastJobSeenAtUtc = new(StringComparer.OrdinalIgnoreCase);
+    private List<PrinterBasicInfo>? _cachedPrinters;
+    private DateTime _cachedPrintersAtUtc = DateTime.MinValue;
+    private DateTime _lastCollectAtUtc = DateTime.MinValue;
+    private long _collectSequence;
 
     public Task<PrinterCollectionResult> CollectAsync(PrinterScope scope, CancellationToken cancellationToken)
     {
@@ -24,6 +30,17 @@ public sealed class WinSpoolPrinterCollector : IPrinterCollector, IJobPagePeakSo
     public Task<PrinterCollectionResult> DiscoverAsync(CancellationToken cancellationToken)
     {
         return Task.Run(() => DiscoverCore(cancellationToken), cancellationToken);
+    }
+
+    public void ClearRuntimeCaches()
+    {
+        lock (_enumerationGate)
+        {
+            _cachedPrinters = null;
+            _cachedPrintersAtUtc = DateTime.MinValue;
+        }
+
+        _lastCollectAtUtc = DateTime.MinValue;
     }
 
     private static PrinterCollectionResult DiscoverCore(CancellationToken cancellationToken)
@@ -52,7 +69,7 @@ public sealed class WinSpoolPrinterCollector : IPrinterCollector, IJobPagePeakSo
     private PrinterCollectionResult CollectCore(PrinterScope scope, CancellationToken cancellationToken)
     {
         var result = new PrinterCollectionResult { CollectedAtUtc = DateTime.UtcNow };
-        var all = EnumerateAllPrinters();
+        var all = EnumerateAllPrintersCached();
         if (!all.Success)
         {
             result.SpoolerReachable = false;
@@ -95,9 +112,29 @@ public sealed class WinSpoolPrinterCollector : IPrinterCollector, IJobPagePeakSo
             }
         }
 
+        // 高频轮询（有活动任务时 80ms）下，空闲的**网络**打印机不需要每轮都 OpenPrinter/EnumJobs：
+        // 它们往往比本地 USB 标签机慢，且空队列时只会徒增 Spooler RPC 与 UI 卡顿。
+        // 本地打印机始终每轮采集；网络打印机若最近 60 秒出现过任务也始终采集；其余网络打印机每 5 轮补采一次。
+        // 空闲时每轮采集；发现延迟还取决于驱动调用耗时。
+        var nowUtc = DateTime.UtcNow;
+        var fastPass = _lastCollectAtUtc != DateTime.MinValue &&
+                       (nowUtc - _lastCollectAtUtc).TotalMilliseconds < 120;
+        _lastCollectAtUtc = nowUtc;
+        var pollAll = !fastPass || Interlocked.Increment(ref _collectSequence) % 5 == 0;
+
         foreach (var basic in selected)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            var normalized = JobIdentity.NormalizePrinter(basic.PrinterName);
+            var isNetwork = basic.PrinterName.StartsWith(@"\\", StringComparison.Ordinal) ||
+                            basic.PortName.StartsWith(@"\\", StringComparison.Ordinal);
+            var recentlyActive = _lastJobSeenAtUtc.TryGetValue(normalized, out var seenAt) &&
+                                 nowUtc - seenAt <= TimeSpan.FromSeconds(60);
+            if (!pollAll && isNetwork && !recentlyActive)
+            {
+                continue;
+            }
+
             IntPtr handle = IntPtr.Zero;
             try
             {
@@ -113,6 +150,11 @@ public sealed class WinSpoolPrinterCollector : IPrinterCollector, IJobPagePeakSo
                     ? basic.PrinterName
                     : freshBasic.PrinterName;
                 var jobs = ReadJobs(handle, printerName, freshBasic.PortName);
+                if (jobs.Count > 0)
+                {
+                    _lastJobSeenAtUtc[normalized] = DateTime.UtcNow;
+                }
+
                 result.Printers.Add(ToSnapshot(freshBasic, defaultPrinter, jobs));
             }
             catch (Win32Exception ex)
@@ -177,6 +219,30 @@ public sealed class WinSpoolPrinterCollector : IPrinterCollector, IJobPagePeakSo
     // ------------------------------------------------------------------
     // P/Invoke 包装
     // ------------------------------------------------------------------
+
+    private PrinterEnumerationResult EnumerateAllPrintersCached()
+    {
+        lock (_enumerationGate)
+        {
+            if (_cachedPrinters is not null &&
+                DateTime.UtcNow - _cachedPrintersAtUtc < TimeSpan.FromSeconds(5))
+            {
+                return PrinterEnumerationResult.Ok(_cachedPrinters);
+            }
+        }
+
+        var fresh = EnumerateAllPrinters();
+        if (fresh.Success)
+        {
+            lock (_enumerationGate)
+            {
+                _cachedPrinters = fresh.Printers;
+                _cachedPrintersAtUtc = DateTime.UtcNow;
+            }
+        }
+
+        return fresh;
+    }
 
     private static PrinterEnumerationResult EnumerateAllPrinters()
     {
@@ -444,6 +510,8 @@ public sealed class WinSpoolPrinterCollector : IPrinterCollector, IJobPagePeakSo
     /// 从 JOB_INFO_2.pDevMode 读取 DEVMODEW.dmCopies（偏移：dmSize=68，dmCopies=86）。
     /// 某些应用/驱动把“份数”放在 DEVMODE 而不是把副本展开成 TotalPages；此时队列页数只反映每份页数。
     /// 读取必须谨慎：指针为空、dmSize 不合理或份数非法时一律回退为 1，避免误把单份任务放大。
+    /// dmCopies 是 signed short，合法上限 32767；旧版只接受 ≤9999，员工单批 10000–32767 份时会被误当成 1 份，
+    /// 这是“高份数统计不准”的直接原因之一。>32767 的份数 DEVMODE 无法表达，需依赖展开页数/805 事件。
     /// </summary>
     internal static int ReadJobCopies(IntPtr devMode)
     {
@@ -461,7 +529,7 @@ public sealed class WinSpoolPrinterCollector : IPrinterCollector, IJobPagePeakSo
             }
 
             var copies = Marshal.ReadInt16(devMode, 86);
-            return copies is > 1 and <= 9999 ? copies : 1;
+            return copies is > 1 and <= short.MaxValue ? copies : 1;
         }
         catch
         {

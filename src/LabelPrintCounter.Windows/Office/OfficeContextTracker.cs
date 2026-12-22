@@ -6,8 +6,10 @@ namespace LabelPrintCounter.Windows.Office;
 /// </summary>
 public sealed class OfficeContextTracker : IDisposable
 {
-    private static readonly TimeSpan DefaultPollInterval = TimeSpan.FromMilliseconds(250);
-    private static readonly TimeSpan DefaultRetention = TimeSpan.FromMinutes(5);
+    // 模板匹配窗口为打印前 10 秒 / 后 5 秒，500ms 采样足够；旧版 250ms 会持续跨进程读 Excel/WPS COM，高负荷时拖慢界面。
+    private static readonly TimeSpan DefaultPollInterval = TimeSpan.FromMilliseconds(750);
+    // 匹配只需最近几十秒；保留 5 分钟会产生上千条快照并在每次解析时排序/遍历。缩短到 2 分钟。
+    private static readonly TimeSpan DefaultRetention = TimeSpan.FromMinutes(2);
 
     private readonly TimeSpan _pollInterval;
     private readonly TimeSpan _retention;
@@ -60,7 +62,17 @@ public sealed class OfficeContextTracker : IDisposable
     {
         lock (_gate)
         {
-            return _snapshots.OrderBy(s => s.ObservedAtUtc).ToArray();
+            // 返回插入顺序副本即可：OfficeTemplateMatcher 会自行按时间和工作簿筛选；避免每次解析都排序上千条快照。
+            return _snapshots.ToArray();
+        }
+    }
+
+    public void ClearHistory()
+    {
+        lock (_gate)
+        {
+            _snapshots.Clear();
+            _lastCaptureAtUtc = null;
         }
     }
 
@@ -143,7 +155,15 @@ public sealed class OfficeContextTracker : IDisposable
             var attemptAt = DateTime.UtcNow;
             try
             {
-                var contexts = OfficeComContextReader.ReadActiveContexts(attemptAt);
+                bool wpsBridgeActive;
+                lock (_gate)
+                {
+                    wpsBridgeActive = _snapshots.Any(snapshot =>
+                        string.Equals(snapshot.ProgramId, "WPS-Bridge", StringComparison.OrdinalIgnoreCase) &&
+                        attemptAt - snapshot.ObservedAtUtc <= TimeSpan.FromSeconds(3));
+                }
+
+                var contexts = OfficeComContextReader.ReadActiveContexts(attemptAt, wpsBridgeActive);
                 lock (_gate)
                 {
                     _lastAttemptAtUtc = attemptAt;

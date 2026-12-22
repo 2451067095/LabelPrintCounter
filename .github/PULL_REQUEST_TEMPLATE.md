@@ -6,8 +6,9 @@
 
 - [ ] `dotnet build LabelPrintCounter.sln -c Release --disable-build-servers -m:1` 通过（0 警告）
 - [ ] `dotnet run --project tests\LabelPrintCounter.TestRunner\LabelPrintCounter.TestRunner.csproj -c Release --no-build` 全部通过
+- [ ] `node tests\wps-context-check.cjs` 通过（涉及 WPS 桥接/加载项时）
 - [ ] 涉及 UI 的改动已在 1440×900 与 1920×1080 或对应 DPI 检查；描述手工步骤：
-- [ ] 涉及清理/备份/单实例/WPS 桥接的改动已补充测试或说明手工验证
+- [ ] 涉及清理/备份/单实例/WPS 桥接/启动授权/打印日志/计数规则的改动已补充测试或说明手工验证
 
 ## 风险与回滚
 

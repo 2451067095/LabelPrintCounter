@@ -12,6 +12,8 @@ var LPC_BRIDGE_TIMER = null;
 var LPC_BRIDGE_LAST_SEND_OK = null;
 var LPC_BRIDGE_LAST_CONTEXT = '尚未读取到工作簿';
 var LPC_BRIDGE_EVENTS_REGISTERED = false;
+var LPC_BRIDGE_LAST_KEY = '';
+var LPC_BRIDGE_LAST_SEND_AT = 0;
 
 function lpcGetApplication() {
     try {
@@ -52,24 +54,71 @@ function lpcReadContext() {
     try { sheetName = sheet.Name || ''; } catch (e) { }
     if (!workbookName || !sheetName) return null;
 
+    var selectedSheets = [];
+    try {
+        // 兼容 Excel 对象模型：ActiveWindow.SelectedSheets（多选子表一起打印时用于按顺序映射模板）。
+        // 某些 WPS 版本不提供该属性，此时安静回退为仅活动表，不影响正常识别。
+        var win = null;
+        try { win = app.ActiveWindow; } catch (e) { }
+        if (!win) {
+            try {
+                var wins = wb.Windows;
+                if (wins) win = wins.Item(1);
+            } catch (e) { }
+        }
+        var sel = win && win.SelectedSheets;
+        if (sel) {
+            var countValue = sel.Count;
+            var count = typeof countValue === 'function' ? Number(countValue.call(sel)) : Number(countValue || 0);
+            if (count > 1 && count <= 256 && Math.floor(count) === count) {
+                for (var i = 1; i <= count; i++) {
+                    try {
+                        var name = String(sel.Item(i).Name || '');
+                        if (!name || selectedSheets.indexOf(name) >= 0) { selectedSheets = []; break; }
+                        selectedSheets.push(name);
+                    } catch (e) { selectedSheets = []; break; }
+                }
+            }
+        }
+    } catch (e) {
+        selectedSheets = [];
+    }
+    if (selectedSheets.length > 1 && selectedSheets.indexOf(sheetName) < 0) {
+        selectedSheets = [];
+    }
+
     return {
         bridgeId: LPC_BRIDGE_ID,
         workbookName: String(workbookName),
         workbookFullName: String(workbookFullName),
-        sheetName: String(sheetName)
+        sheetName: String(sheetName),
+        selectedSheets: selectedSheets
     };
 }
 
-function lpcSendContext() {
+function lpcSendContext(force) {
     var context = lpcReadContext();
     if (!context) return;
 
     LPC_BRIDGE_LAST_CONTEXT = context.workbookName + ' / ' + context.sheetName;
+    // 上下文未变化时不重复上报：旧版固定 250ms 一次 Image GET，WPS 常驻一天会产生 34 万次请求，
+    // 也会让 WPS 自身 UI 变卡。事件（切换工作表/打印前）强制上报；定时器仅作 1s 心跳与变化检测。
+    var contextKey = context.workbookFullName + '|' + context.sheetName + '|' + (context.selectedSheets || []).join('\u001f');
+    var now = (new Date()).getTime();
+    if (!force && contextKey === LPC_BRIDGE_LAST_KEY && now - LPC_BRIDGE_LAST_SEND_AT < 3000) {
+        return;
+    }
+
+    LPC_BRIDGE_LAST_KEY = contextKey;
+    LPC_BRIDGE_LAST_SEND_AT = now;
     var url = LPC_BRIDGE_URL
         + '?bridgeId=' + encodeURIComponent(context.bridgeId)
         + '&workbookName=' + encodeURIComponent(context.workbookName)
         + '&workbookFullName=' + encodeURIComponent(context.workbookFullName)
         + '&sheetName=' + encodeURIComponent(context.sheetName)
+        + (context.selectedSheets && context.selectedSheets.length > 1
+            ? '&selectedSheets=' + encodeURIComponent(JSON.stringify(context.selectedSheets))
+            : '')
         + '&_=' + (new Date().getTime());
 
     // 本地加载项的页面可能以 file:// 或受限制的来源加载；图片 GET 不受 CORS 限制，作为主通道。
@@ -124,9 +173,9 @@ function lpcRegisterEvents() {
         }
 
         if (apiEvent && apiEvent.AddApiEventListener) {
-            apiEvent.AddApiEventListener('WorkbookBeforePrint', function () { lpcSendContext(); });
-            apiEvent.AddApiEventListener('SheetActivate', function () { lpcSendContext(); });
-            apiEvent.AddApiEventListener('WorkbookActivate', function () { lpcSendContext(); });
+            apiEvent.AddApiEventListener('WorkbookBeforePrint', function () { lpcSendContext(true); });
+            apiEvent.AddApiEventListener('SheetActivate', function () { lpcSendContext(true); });
+            apiEvent.AddApiEventListener('WorkbookActivate', function () { lpcSendContext(true); });
             LPC_BRIDGE_EVENTS_REGISTERED = true;
         }
     } catch (e) { }
@@ -136,8 +185,8 @@ function lpcStartBridge() {
     if (LPC_BRIDGE_STARTED) return;
     LPC_BRIDGE_STARTED = true;
     lpcRegisterEvents();
-    LPC_BRIDGE_TIMER = setInterval(lpcSendContext, 250);
-    lpcSendContext();
+    LPC_BRIDGE_TIMER = setInterval(function () { lpcSendContext(false); }, 1000);
+    lpcSendContext(true);
 }
 
 // WPS ribbon.xml 回调：加载完成时兜底启动。

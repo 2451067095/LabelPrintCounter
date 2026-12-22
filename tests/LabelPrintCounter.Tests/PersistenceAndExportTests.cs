@@ -398,6 +398,71 @@ public sealed class PersistenceAndExportTests
     }
 
     [Fact]
+    public async Task SettingsService_LegacyDefaultRetention_MigratesOnceTo30DaysAndAllScopes()
+    {
+        using var db = TestDatabase.Create();
+        var paths = new LabelPrintCounter.Windows.Services.AppPaths(db.DirectoryPath, db.DirectoryPath);
+        var service = new LabelPrintCounter.Windows.Services.SettingsService(db.SettingsRepo, paths);
+        // 模拟 v1.8.5–v1.8.9 旧默认：业务范围全不勾选、保留 180 天，JSON 中没有 CleanupDefaultsVersion。
+        const string legacy = """
+            {"DataRetentionDays":180,"AutoCleanBusinessEnabled":true,"AutoCleanCacheEnabled":true,
+             "BackupBeforeCleanup":true,"CleanHistoryEnabled":false,"CleanEventsEnabled":false,
+             "CleanAuditEnabled":false}
+            """;
+        await db.SettingsRepo.SetAsync(SettingsKeys.AppSettings, legacy, default);
+
+        var migrated = await service.LoadAsync();
+
+        Assert.Equal(30, migrated.DataRetentionDays);
+        Assert.True(migrated.CleanHistoryEnabled);
+        Assert.True(migrated.CleanEventsEnabled);
+        Assert.True(migrated.CleanAuditEnabled);
+        Assert.True(migrated.AutoCleanBusinessEnabled);
+        Assert.True(migrated.AutoCleanCacheEnabled);
+        Assert.True(migrated.BackupBeforeCleanup);
+        Assert.Equal(LabelPrintCounter.Windows.Services.SettingsService.CurrentCleanupDefaultsVersion,
+            migrated.CleanupDefaultsVersion);
+        var persisted = await db.SettingsRepo.GetAsync(SettingsKeys.AppSettings, default);
+        Assert.NotNull(persisted);
+        Assert.Contains("\"CleanupDefaultsVersion\":2", persisted);
+
+        // 用户迁移后主动关闭历史清理并改为 45 天；再次加载不得被默认迁移重新打开。
+        migrated.CleanHistoryEnabled = false;
+        migrated.DataRetentionDays = 45;
+        await service.SaveAsync(migrated);
+        var reloaded = await service.LoadAsync();
+        Assert.False(reloaded.CleanHistoryEnabled);
+        Assert.Equal(45, reloaded.DataRetentionDays);
+        Assert.True(reloaded.CleanEventsEnabled);
+    }
+
+    [Fact]
+    public async Task SettingsService_LegacyCustomRetention_EnablesDefaultScopesButKeepsCustomDays()
+    {
+        using var db = TestDatabase.Create();
+        var paths = new LabelPrintCounter.Windows.Services.AppPaths(db.DirectoryPath, db.DirectoryPath);
+        var service = new LabelPrintCounter.Windows.Services.SettingsService(db.SettingsRepo, paths);
+        const string legacy = """
+            {"DataRetentionDays":90,"AutoCleanBusinessEnabled":false,"AutoCleanCacheEnabled":false,
+             "BackupBeforeCleanup":false,"CleanHistoryEnabled":false,"CleanEventsEnabled":false,
+             "CleanAuditEnabled":false}
+            """;
+        await db.SettingsRepo.SetAsync(SettingsKeys.AppSettings, legacy, default);
+
+        var migrated = await service.LoadAsync();
+
+        Assert.Equal(90, migrated.DataRetentionDays);
+        Assert.True(migrated.CleanHistoryEnabled);
+        Assert.True(migrated.CleanEventsEnabled);
+        Assert.True(migrated.CleanAuditEnabled);
+        Assert.True(migrated.AutoCleanBusinessEnabled);
+        Assert.True(migrated.AutoCleanCacheEnabled);
+        Assert.True(migrated.BackupBeforeCleanup);
+        Assert.Equal(LabelPrintCounter.Windows.Services.SettingsService.CurrentCleanupDefaultsVersion,
+            migrated.CleanupDefaultsVersion);
+    }
+
+    [Fact]
     public async Task DatabaseInitializer_MigratesV1Database_AddsTemplateColumnAndPreservesRows()
     {
         using var db = TestDatabase.Create();
@@ -434,7 +499,7 @@ public sealed class PersistenceAndExportTests
         using (var command = connection.CreateCommand())
         {
             command.CommandText = "PRAGMA user_version;";
-            Assert.Equal(2L, Convert.ToInt64(command.ExecuteScalar()));
+            Assert.Equal(3L, Convert.ToInt64(command.ExecuteScalar()));
 
             command.CommandText = "SELECT COUNT(*) FROM pragma_table_info('print_jobs') WHERE name = 'template_name';";
             Assert.Equal(1L, Convert.ToInt64(command.ExecuteScalar()));

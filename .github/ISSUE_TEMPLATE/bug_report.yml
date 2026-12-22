@@ -10,7 +10,7 @@ body:
     id: version
     attributes:
       label: 版本
-      placeholder: 例如 v1.8.0 文件夹版 / 单文件版
+      placeholder: 例如 v1.8.10 文件夹版 / 单文件版
     validations:
       required: true
   - type: input

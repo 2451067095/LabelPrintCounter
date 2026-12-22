@@ -499,7 +499,7 @@ public sealed class PrintMonitorEngineTests
     }
 
     [Fact]
-    public async Task CleanDisappearanceWithMostPages_UsesTotalPagesInsteadOfPeak()
+    public async Task CleanDisappearanceWithMostPages_KeepsObserved()
     {
         using var db = TestDatabase.Create();
         var harness = new EngineHarness(db);
@@ -510,9 +510,9 @@ public sealed class PrintMonitorEngineTests
         await harness.CycleAsync(TestData.Collection(TestData.Printer()));
 
         var job = Assert.Single(await GetAllJobsAsync(db));
-        Assert.Equal(JobLifecycleState.Completed, job.Status);
-        Assert.Equal(1000, job.RegisteredQuantity);
-        Assert.Equal(QuantitySource.TotalPagesEstimate, job.QuantitySource);
+        Assert.Equal(JobLifecycleState.PartiallyPrinted, job.Status);
+        Assert.Equal(890, job.RegisteredQuantity);
+        Assert.Equal(QuantitySource.ActualPagesPrinted, job.QuantitySource);
         Assert.Equal(QuantityConfidence.Estimated, job.QuantityConfidence);
         Assert.True(job.NeedsReview);
     }

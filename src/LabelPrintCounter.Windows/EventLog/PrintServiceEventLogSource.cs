@@ -4,6 +4,7 @@ using System.Security;
 using System.Security.Principal;
 using System.Xml.Linq;
 using LabelPrintCounter.Core.Abstractions;
+using LabelPrintCounter.Core.Engine;
 using LabelPrintCounter.Core.Models;
 using Microsoft.Win32;
 
@@ -20,7 +21,7 @@ public sealed class PrintServiceEventLogSource : IPrintEventLogSource
 
     public Task<IReadOnlyList<EventLogHealth>> GetHealthAsync(EventLogProfile profile, CancellationToken cancellationToken)
     {
-        return Task.Run<IReadOnlyList<EventLogHealth>>(() => ReadHealth(profile), cancellationToken);
+        return Task.Run<IReadOnlyList<EventLogHealth>>(() => ReadHealth(profile, probe: true), cancellationToken);
     }
 
     public Task<EventLogEnableResult> TryEnableOperationalLogAsync(EventLogProfile profile, CancellationToken cancellationToken)
@@ -37,7 +38,7 @@ public sealed class PrintServiceEventLogSource : IPrintEventLogSource
     // 健康检查与启用
     // ------------------------------------------------------------------
 
-    private static IReadOnlyList<EventLogHealth> ReadHealth(EventLogProfile profile)
+    private static IReadOnlyList<EventLogHealth> ReadHealth(EventLogProfile profile, bool probe = false)
     {
         var result = new List<EventLogHealth>();
         var isAdmin = IsAdministrator();
@@ -53,13 +54,13 @@ public sealed class PrintServiceEventLogSource : IPrintEventLogSource
 
         foreach (var logName in names.Distinct(StringComparer.OrdinalIgnoreCase))
         {
-            result.Add(CheckLogHealth(logName, isAdmin, policyAllows));
+            result.Add(CheckLogHealth(logName, isAdmin, policyAllows, probe));
         }
 
         return result;
     }
 
-    private static EventLogHealth CheckLogHealth(string logName, bool isAdmin, bool policyAllows)
+    private static EventLogHealth CheckLogHealth(string logName, bool isAdmin, bool policyAllows, bool probe)
     {
         var health = new EventLogHealth
         {
@@ -75,7 +76,12 @@ public sealed class PrintServiceEventLogSource : IPrintEventLogSource
             health.Exists = true;
             health.Accessible = true;
             health.Enabled = configuration.IsEnabled;
-            health.Message = health.Enabled ? "日志可读且已启用" : "日志已禁用（Operational 日志默认关闭）";
+            if (health.Enabled && probe)
+            {
+                // 空通道也算试读成功；任何访问/查询异常都交由下方分支报告。
+                _ = GetNewestRecordId(logName);
+            }
+            health.Message = !health.Enabled ? "日志已禁用" : probe ? "已启用并通过试读" : "等待查询";
         }
         catch (EventLogNotFoundException)
         {
@@ -97,7 +103,7 @@ public sealed class PrintServiceEventLogSource : IPrintEventLogSource
         }
         catch (EventLogException ex)
         {
-            health.Exists = false;
+            // 能取得配置而试读失败时，保留通道存在标记。
             health.Accessible = false;
             health.ReadError = ex.Message;
             health.Message = ex.Message;
@@ -117,22 +123,22 @@ public sealed class PrintServiceEventLogSource : IPrintEventLogSource
     {
         try
         {
-            using var configuration = new EventLogConfiguration(profile.OperationalLogName);
-            if (configuration.IsEnabled)
-            {
-                return new EventLogEnableResult
-                {
-                    Success = true,
-                    Message = "打印操作日志已经启用。",
-                };
-            }
+            if (!string.Equals(profile.OperationalLogName, PrintLogPolicy.Operational, StringComparison.OrdinalIgnoreCase))
+                return new EventLogEnableResult { Message = "仅支持启用标准打印操作日志。" };
 
-            configuration.IsEnabled = true;
-            configuration.SaveChanges();
+            using (var configuration = new EventLogConfiguration(PrintLogPolicy.Operational))
+            {
+                if (!configuration.IsEnabled)
+                {
+                    configuration.IsEnabled = true;
+                    configuration.SaveChanges();
+                }
+            }
+            var verified = CheckLogHealth(PrintLogPolicy.Operational, IsAdministrator(), IsJobTitlePolicyEnabled(), true);
             return new EventLogEnableResult
             {
-                Success = true,
-                Message = "已启用打印操作日志。请进行了一次测试打印后检查“异常记录/事件日志”配置。",
+                Success = PrintLogPolicy.Readable(verified),
+                Message = "打印操作日志：" + verified.Message,
             };
         }
         catch (UnauthorizedAccessException ex)
@@ -256,6 +262,7 @@ public sealed class PrintServiceEventLogSource : IPrintEventLogSource
                 result.Events.AddRange(read.Events);
                 result.Watermarks[logName] = read.Watermark;
                 health.ReadError = string.Empty;
+                health.Message = "查询成功";
             }
             catch (OperationCanceledException)
             {
@@ -283,7 +290,7 @@ public sealed class PrintServiceEventLogSource : IPrintEventLogSource
         int maxEvents,
         CancellationToken cancellationToken)
     {
-        var newestRecordId = TryGetNewestRecordId(logName);
+        var newestRecordId = GetNewestRecordId(logName);
         var watermark = prior is null ? null : CloneWatermark(prior);
 
         // 日志被清空/轮转时 RecordId 会回退；此时从头按时间窗口读取。
@@ -309,7 +316,7 @@ public sealed class PrintServiceEventLogSource : IPrintEventLogSource
 
         var query = new EventLogQuery(logName, PathType.LogName, xpath)
         {
-            TolerateQueryErrors = true,
+            TolerateQueryErrors = false,
             ReverseDirection = false,
         };
 
@@ -375,23 +382,17 @@ public sealed class PrintServiceEventLogSource : IPrintEventLogSource
         return new LogReadResult { Events = events, Watermark = newWatermark };
     }
 
-    private static long? TryGetNewestRecordId(string logName)
+    private static long? GetNewestRecordId(string logName)
     {
-        try
+        // 不能将访问失败解释为日志被清空，否则可能丢弃读取进度。
+        var query = new EventLogQuery(logName, PathType.LogName)
         {
-            var query = new EventLogQuery(logName, PathType.LogName)
-            {
-                ReverseDirection = true,
-                TolerateQueryErrors = true,
-            };
-            using var reader = new EventLogReader(query);
-            using var record = reader.ReadEvent();
-            return record?.RecordId;
-        }
-        catch
-        {
-            return null;
-        }
+            ReverseDirection = true,
+            TolerateQueryErrors = false,
+        };
+        using var reader = new EventLogReader(query);
+        using var record = reader.ReadEvent();
+        return record?.RecordId;
     }
 
     private static PrintLogEvent ParseRecord(EventLogRecord record, string logName, PrintLogEventRole role)
@@ -440,17 +441,21 @@ public sealed class PrintServiceEventLogSource : IPrintEventLogSource
                 break;
 
             case PrintLogEventRole.Rendering:
-                // 805（RenderJobDiag）：307 的 PagesPrinted 是“单份页数”，份数只在这里；后续与 307 按 JobId+时间关联。
-                logEvent.JobId = ParseInt(values.Named("JobId") ?? values.Positional(1));
-                // 标准 PrintService 805 使用命名 UserData 字段；这里为自定义/旧式事件源保留位置回退
-                // （顺序：JobId、Copies、PrinterName、Document；仅当事件无命名字段时使用）。
-                logEvent.Copies = ParseInt(values.Named("Copies") ?? values.Positional(2));
-                logEvent.PrinterName = values.Named("PrinterName") ?? values.Positional(3) ?? string.Empty;
-                logEvent.DocumentName = values.Named("Document") ?? values.Named("DocumentName") ?? values.Positional(4) ?? string.Empty;
+                ApplyRendering(logEvent, values.Named, values.Positional);
                 break;
         }
 
         return logEvent;
+    }
+
+    // 标准 805 的字段 2 是 GdiJobSize，字段 8 才是 Int16 Copies。该位置表没有打印机名。
+    internal static void ApplyRendering(PrintLogEvent logEvent, Func<string,string?> named, Func<int,string?> positional)
+    {
+        logEvent.JobId = ParseInt(named("JobId") ?? positional(1));
+        var copies = ParseInt(named("Copies") ?? (logEvent.EventId == 805 ? positional(8) : null));
+        logEvent.Copies = copies is >= 1 and <= short.MaxValue ? copies : null;
+        logEvent.PrinterName = named("PrinterName") ?? string.Empty;
+        logEvent.DocumentName = named("Document") ?? named("DocumentName") ?? string.Empty;
     }
 
     private static void ParseFailureEvent(EventDataValues values, PrintLogEvent target)

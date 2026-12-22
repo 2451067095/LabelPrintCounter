@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Text.Json;
@@ -7,6 +8,7 @@ using System.Windows.Controls;
 using LabelPrintCounter.App.Services;
 using LabelPrintCounter.App.ViewModels;
 using LabelPrintCounter.Core.Models;
+using LabelPrintCounter.Core.Engine;
 using LabelPrintCounter.Windows.Services;
 using Forms = System.Windows.Forms;
 
@@ -229,6 +231,8 @@ public partial class SettingsView : UserControl, IRefreshableView
             builder.AppendLine($"监控循环：{(_services.Host.IsPaused ? "已暂停" : _services.Host.IsRunning ? "运行中" : "未启动")}" +
                                $"　运行中断/异常：{(string.IsNullOrWhiteSpace(_services.Host.LastError) ? "无" : _services.Host.LastError)}");
             builder.AppendLine($"上次采集：{FormatLocal(health.LastCycleAtUtc)}　活动任务：{health.ActiveJobCount}　监控打印机：{health.MonitoredPrinterCount}");
+            builder.AppendLine($"操作日志最近成功轮询：{FormatLocal(health.LastOperationalReadUtc)}　上次事件：{FormatLocal(health.LastEventConsumedAtUtc)}");
+            builder.AppendLine($"本次运行收到 307 完成 {health.CompletedLogCount} 条，805 渲染 {health.RenderingLogCount} 条，372 失败 {health.FailedLogCount} 条。事件数不等于出纸数。");
             if (!string.IsNullOrWhiteSpace(health.LastError))
             {
                 builder.AppendLine($"最近错误：{health.LastError}");
@@ -244,7 +248,7 @@ public partial class SettingsView : UserControl, IRefreshableView
                 builder.AppendLine("事件日志：");
                 foreach (var log in logs)
                 {
-                    var readable = log.Exists && log.Accessible && string.IsNullOrWhiteSpace(log.ReadError);
+                    var readable = PrintLogPolicy.Readable(log);
                     builder.AppendLine($"  · {log.LogName}：存在={YesNo(log.Exists)}，已启用={YesNo(log.Enabled)}，" +
                                        $"可读取={YesNo(readable)}，文档名策略={YesNo(log.PolicyAllowsJobTitles)}");
                     if (!string.IsNullOrWhiteSpace(log.ReadError))
@@ -260,6 +264,21 @@ public partial class SettingsView : UserControl, IRefreshableView
                 builder.AppendLine("数据目录模式：便携回退（默认数据目录不可写，可能被安全软件拦截）");
             }
             builder.AppendLine($"数据库：{_services.Paths.DatabasePath}");
+            builder.AppendLine($"监控写入节流：轮询 {_services.Monitor.CycleCount:N0} 次；活动任务写库 {_services.Monitor.ActivePersistCount:N0} 次；打印机状态写库 {_services.Monitor.PrinterPersistCount:N0} 次");
+            if (_services.Paths.DataDirectory.Contains("OneDrive", StringComparison.OrdinalIgnoreCase))
+            {
+                builder.AppendLine("性能提示：数据目录位于 OneDrive 同步目录；SQLite 高频写入可能被同步/安全软件拖慢并造成卡顿，建议把运行目录/数据目录移出同步盘（或暂停同步该目录）。");
+            }
+
+            var logMetrics = LogCacheMetricsCollector.Collect(_services.Paths);
+            builder.AppendLine(
+                $"日志/缓存默认统计：日志总计 {logMetrics.LogsTotalMb:F2} MB（app.log {logMetrics.AppLogMb:F2} MB，" +
+                $"stats.log {logMetrics.StatsLogMb:F2} MB，归档 {logMetrics.ArchiveCount} 个）；" +
+                $"数据库 {logMetrics.DatabaseMb:F2} MB；WAL {logMetrics.WalMb:F2} MB；诊断临时 {logMetrics.DiagnosticsTempMb:F2} MB");
+            if (!string.IsNullOrWhiteSpace(logMetrics.LastStatsLine))
+            {
+                builder.AppendLine("最近运行统计：" + logMetrics.LastStatsLine);
+            }
             var cacheRetention = _services.Settings.CacheRetentionDays;
             var dataRetention = _services.Settings.DataRetentionDays;
             var cleanScopes = new List<string>();
@@ -281,9 +300,13 @@ public partial class SettingsView : UserControl, IRefreshableView
             }
             else
             {
-                var source = string.Equals(latestContext.ProgramId, "WPS-Bridge", StringComparison.OrdinalIgnoreCase)
-                    ? "WPS 桥接"
-                    : "COM";
+                var source = latestContext.ProgramId switch
+                {
+                    "WPS-Bridge" => "WPS 桥接",
+                    "Excel.UIAutomation" => "Excel 界面识别",
+                    "Excel.NativeWindow" => "Excel 原生接口",
+                    _ => "COM",
+                };
                 builder.AppendLine($"标签模板识别（{source}）：最近捕获 {FormatLocal(latestContext.ObservedAtUtc)}　" +
                                    $"{latestContext.WorkbookName} / {latestContext.ActiveSheetName}");
             }
@@ -392,6 +415,89 @@ public partial class SettingsView : UserControl, IRefreshableView
         await UpdateDiagnosticsAsync();
     }
 
+    private Window? OwnerWindow => Window.GetWindow(this) ?? Application.Current?.MainWindow;
+
+    /// <summary>owner 可能为空（窗口已隐藏/正在关闭）；WPF 的 MessageBox.Show(owner,...) 在 owner=null 时会抛异常。</summary>
+    private static MessageBoxResult ShowMessage(
+        Window? owner,
+        string text,
+        string caption,
+        MessageBoxButton button,
+        MessageBoxImage image)
+    {
+        return owner is not null
+            ? MessageBox.Show(owner, text, caption, button, image)
+            : MessageBox.Show(text, caption, button, image);
+    }
+
+    private void OpenLogFolder_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var directory = _services.Paths.LogDirectory;
+            Directory.CreateDirectory(directory);
+            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{directory}\"")
+            {
+                UseShellExecute = true,
+            });
+        }
+        catch (Exception ex)
+        {
+            _services.Logger.Error("打开日志目录失败", ex);
+            ShowMessage(OwnerWindow, "无法打开日志目录：" + ex.Message, "标签打印记数",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private async void ExportDiagnostics_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            await UpdateDiagnosticsAsync();
+            var diagnosticsDirectory = Path.Combine(_services.Paths.DataDirectory, "diagnostics");
+            Directory.CreateDirectory(diagnosticsDirectory);
+            var destination = FileDialogHelper.Save(
+                Window.GetWindow(this),
+                diagnosticsDirectory,
+                FileDialogHelper.TimestampedName("标签打印记数_诊断包", "zip"),
+                "zip",
+                "诊断包 (*.zip)|*.zip");
+            if (string.IsNullOrWhiteSpace(destination))
+            {
+                return;
+            }
+
+            var diagnosticsText = DiagnosticsText.Text;
+            var wpsBridgeStatus = WpsBridgeStatusText.Text;
+            var exported = await Task.Run(() => new DiagnosticsExportService(_services)
+                .Export(destination, diagnosticsText, wpsBridgeStatus));
+            _services.Logger.Info("已导出诊断包：" + exported);
+            ShowMessage(
+                OwnerWindow,
+                "诊断包已导出：\r\n" + exported + "\r\n\r\n" +
+                "包含运行日志、数据库快照、近期任务/异常 CSV、模板识别与开机自启状态，可直接发给技术支持。",
+                "导出诊断包",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+            try
+            {
+                Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{exported}\"")
+                {
+                    UseShellExecute = true,
+                });
+            }
+            catch
+            {
+            }
+        }
+        catch (Exception ex)
+        {
+            _services.Logger.Error("导出诊断包失败", ex);
+            ShowMessage(OwnerWindow, "导出诊断包失败：" + ex.Message, "标签打印记数",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
     private async void EnableLog_Click(object sender, RoutedEventArgs e)
     {
         EnableLogButton.IsEnabled = false;
@@ -399,8 +505,8 @@ public partial class SettingsView : UserControl, IRefreshableView
         {
             var result = await _services.EventLogSource.TryEnableOperationalLogAsync(
                 _services.Settings.EventLog, CancellationToken.None);
-            MessageBox.Show(
-                Window.GetWindow(this),
+            ShowMessage(
+                OwnerWindow,
                 result.Message,
                 result.Success ? "打印操作日志" : "无法启用打印操作日志",
                 MessageBoxButton.OK,
@@ -415,7 +521,7 @@ public partial class SettingsView : UserControl, IRefreshableView
         catch (Exception ex)
         {
             _services.Logger.Error("启用打印操作日志失败", ex);
-            MessageBox.Show(Window.GetWindow(this), "启用失败：" + ex.Message, "标签打印记数",
+            ShowMessage(OwnerWindow, "启用失败：" + ex.Message, "标签打印记数",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
@@ -426,8 +532,8 @@ public partial class SettingsView : UserControl, IRefreshableView
 
     private void RestartAdmin_Click(object sender, RoutedEventArgs e)
     {
-        var confirm = MessageBox.Show(
-            Window.GetWindow(this),
+        var confirm = ShowMessage(
+            OwnerWindow,
             "将以管理员身份重新启动“标签打印记数”。\r\n当前程序会退出，正在进行的界面操作需要在新窗口中继续。\r\n是否继续？",
             "以管理员身份重新启动",
             MessageBoxButton.YesNo,
@@ -452,7 +558,58 @@ public partial class SettingsView : UserControl, IRefreshableView
         }
         else
         {
-            MessageBox.Show(Window.GetWindow(this), error, "标签打印记数", MessageBoxButton.OK, MessageBoxImage.Warning);
+            ShowMessage(OwnerWindow, error, "标签打印记数", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private async void ClearRuntimeCache_Click(object sender, RoutedEventArgs e)
+    {
+        var confirm = ShowMessage(
+            OwnerWindow,
+            "将立即清除：\r\n" +
+            "· 已归档日志 app-*.log、stats-*.log\r\n" +
+            "· 旧单文件解压缓存、诊断临时目录\r\n" +
+            "· 打印机列表/Office 快照/模板批次等内存缓存\r\n" +
+            "· 无活动任务时压缩 SQLite WAL\r\n\r\n" +
+            "不会删除：当前 app.log/stats.log、历史任务/异常/审核记录、设置和导出文件。\r\n是否继续？",
+            "清除运行缓存（保留业务数据）",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Question);
+        if (confirm != MessageBoxResult.Yes)
+        {
+            return;
+        }
+
+        ClearRuntimeCacheButton.IsEnabled = false;
+        try
+        {
+            var result = await Task.Run(() => _services.ClearRuntimeCaches(), CancellationToken.None);
+            var metrics = LogCacheMetricsCollector.Collect(_services.Paths);
+            CacheCleanupStatusText.Text =
+                $"已清除运行缓存：归档日志 {result.Cache.LogFilesDeleted} 个、缓存/临时目录 {result.Cache.CacheDirectoriesDeleted} 个，" +
+                $"释放 {FormatBytes(result.Cache.BytesFreed)}；{result.DatabaseMessage}；" +
+                $"WAL {FormatBytes(result.WalBytesBefore)} → {FormatBytes(result.WalBytesAfter)}；业务数据未改动。";
+            await UpdateDiagnosticsAsync();
+            ShowMessage(
+                OwnerWindow,
+                $"运行缓存已清除：\r\n" +
+                $"· 归档日志 {result.Cache.LogFilesDeleted} 个、缓存/临时目录 {result.Cache.CacheDirectoriesDeleted} 个，释放 {FormatBytes(result.Cache.BytesFreed)}\r\n" +
+                $"· {result.DatabaseMessage}（WAL {FormatBytes(result.WalBytesBefore)} → {FormatBytes(result.WalBytesAfter)}）\r\n" +
+                $"· 当前统计：日志 {metrics.LogsTotalMb:F2} MB、数据库 {metrics.DatabaseMb:F2} MB、WAL {metrics.WalMb:F2} MB\r\n" +
+                (result.Cache.Errors > 0 ? $"· {result.Cache.Errors} 项因占用/权限未清除，详见日志\r\n" : string.Empty) +
+                "历史任务、异常、审核记录和设置均未改动。",
+                "清除运行缓存完成",
+                MessageBoxButton.OK,
+                result.Cache.Errors > 0 ? MessageBoxImage.Warning : MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            _services.Logger.Error("清除运行缓存失败", ex);
+            ShowMessage(OwnerWindow, "清除运行缓存失败：" + ex.Message, "标签打印记数", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally
+        {
+            ClearRuntimeCacheButton.IsEnabled = true;
         }
     }
 
@@ -577,8 +734,8 @@ public partial class SettingsView : UserControl, IRefreshableView
         {
             var result = _services.WpsBridge.ReinstallAddin();
             await UpdateDiagnosticsAsync();
-            MessageBox.Show(
-                Window.GetWindow(this),
+            ShowMessage(
+                OwnerWindow,
                 result.Message + (result.Success ? "\r\n重启 WPS 后生效；如 WPS 弹出加载项提示，请选择允许。" : string.Empty),
                 "WPS 模板识别桥接",
                 MessageBoxButton.OK,
@@ -587,7 +744,7 @@ public partial class SettingsView : UserControl, IRefreshableView
         catch (Exception ex)
         {
             _services.Logger.Error("安装/修复 WPS 桥接失败", ex);
-            MessageBox.Show(Window.GetWindow(this), "安装/修复 WPS 桥接失败：" + ex.Message, "标签打印记数",
+            ShowMessage(OwnerWindow, "安装/修复 WPS 桥接失败：" + ex.Message, "标签打印记数",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
@@ -682,7 +839,7 @@ public partial class SettingsView : UserControl, IRefreshableView
 
         if (!_loaded)
         {
-            MessageBox.Show(Window.GetWindow(this), "设置尚未加载完成，请稍候再保存。", "标签打印记数",
+            ViewMessage.Show(Window.GetWindow(this), "设置尚未加载完成，请稍候再保存。", "标签打印记数",
                 MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
@@ -711,7 +868,7 @@ public partial class SettingsView : UserControl, IRefreshableView
         }
         catch (Exception ex)
         {
-            MessageBox.Show(Window.GetWindow(this), "导出目录无效或无法创建：" + ex.Message, "标签打印记数",
+            ViewMessage.Show(Window.GetWindow(this), "导出目录无效或无法创建：" + ex.Message, "标签打印记数",
                 MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
@@ -721,7 +878,7 @@ public partial class SettingsView : UserControl, IRefreshableView
         {
             profile = JsonSerializer.Deserialize<EventLogProfile>(EventProfileBox.Text, ProfileJsonOptions)
                       ?? throw new JsonException("配置为空");
-            profile.Normalize();
+            PrintLogPolicy.Apply(profile);
             if (string.IsNullOrWhiteSpace(profile.OperationalLogName))
             {
                 throw new JsonException("OperationalLogName 不能为空");
@@ -731,7 +888,7 @@ public partial class SettingsView : UserControl, IRefreshableView
         }
         catch (Exception ex) when (ex is JsonException or NotSupportedException)
         {
-            MessageBox.Show(Window.GetWindow(this),
+            ViewMessage.Show(Window.GetWindow(this),
                 "高级事件 ID 配置不是有效的 JSON：\r\n" + ex.Message, "标签打印记数",
                 MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
@@ -752,7 +909,7 @@ public partial class SettingsView : UserControl, IRefreshableView
 
             if (category.Length == 0 || keyword.Length == 0)
             {
-                MessageBox.Show(Window.GetWindow(this),
+                ViewMessage.Show(Window.GetWindow(this),
                     $"第 {i + 1} 行规则需要同时填写“品类”和“关键词”。", "标签打印记数",
                     MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
@@ -761,7 +918,7 @@ public partial class SettingsView : UserControl, IRefreshableView
             if (!int.TryParse((row.PriorityText ?? string.Empty).Trim(), out var priority) ||
                 priority < 1 || priority > 100_000)
             {
-                MessageBox.Show(Window.GetWindow(this),
+                ViewMessage.Show(Window.GetWindow(this),
                     $"第 {i + 1} 行规则的优先级必须是 1–100000 的整数。", "标签打印记数",
                     MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
@@ -769,7 +926,7 @@ public partial class SettingsView : UserControl, IRefreshableView
 
             if (!seenRules.Add(category + "\u001F" + keyword))
             {
-                MessageBox.Show(Window.GetWindow(this),
+                ViewMessage.Show(Window.GetWindow(this),
                     $"规则“{category} ← {keyword}”重复，请删除重复项。", "标签打印记数",
                     MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
@@ -800,7 +957,7 @@ public partial class SettingsView : UserControl, IRefreshableView
         settings.DataRetentionDays = dataRetentionDays;
         settings.EventLogPollIntervalMs = eventPollInterval;
         settings.EventLogLookbackMinutes = eventLookback;
-        settings.EventLogEnabled = EventLogEnabledCheck.IsChecked == true;
+        settings.EventLogEnabled = true;
         settings.EventLog = profile;
         settings.ExportDirectory = exportDirectory;
         settings.MonitorAllPrinters = MonitorAllRadio.IsChecked == true;
@@ -822,7 +979,7 @@ public partial class SettingsView : UserControl, IRefreshableView
                 .ToList();
             if (!settings.MonitorAllPrinters && settings.MonitoredPrinters.Count == 0)
             {
-                MessageBox.Show(Window.GetWindow(this),
+                ViewMessage.Show(Window.GetWindow(this),
                     "选择了“仅监控以下打印机”，但没有勾选任何打印机。请至少选择一台，或改为监控全部打印机。",
                     "标签打印记数", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
@@ -968,33 +1125,20 @@ public partial class SettingsView : UserControl, IRefreshableView
                 message.AppendLine("自动清理业务数据已开启，但未勾选任何业务范围，不会删除历史、异常或审核数据。");
             }
 
-            if (!settings.EventLogEnabled)
-            {
-                message.AppendLine("事件日志兜底当前为关闭状态，仅依赖打印队列轮询。");
-            }
-
-            if (settings.EventLogEnabled && profile.CompletedEventIds.Count == 0)
-            {
-                warnings.Add("完成事件 ID 列表为空，事件日志将无法补录“打印完成”。");
-            }
-
-            if (settings.EventLogEnabled && !profile.ReadFailureLog)
-            {
-                message.AppendLine("管理日志失败事件补录当前为关闭状态。");
-            }
+            message.AppendLine("打印日志采集始终开启，保留 307、805、372 和标准打印服务通道。");
 
             foreach (var warning in warnings)
             {
                 message.AppendLine("提示：" + warning);
             }
 
-            MessageBox.Show(Window.GetWindow(this), message.ToString().TrimEnd(), "保存成功",
+            ViewMessage.Show(Window.GetWindow(this), message.ToString().TrimEnd(), "保存成功",
                 MessageBoxButton.OK, warnings.Count > 0 ? MessageBoxImage.Warning : MessageBoxImage.Information);
         }
         catch (Exception ex)
         {
             _services.Logger.Error("保存设置失败", ex);
-            MessageBox.Show(Window.GetWindow(this), "保存失败：" + ex.Message, "标签打印记数",
+            ViewMessage.Show(Window.GetWindow(this), "保存失败：" + ex.Message, "标签打印记数",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
@@ -1008,7 +1152,7 @@ public partial class SettingsView : UserControl, IRefreshableView
     {
         if (!int.TryParse(box.Text.Trim(), out value) || value < min || value > max)
         {
-            MessageBox.Show(Window.GetWindow(this),
+            ViewMessage.Show(Window.GetWindow(this),
                 $"{fieldName}必须是 {min}–{max} 之间的整数。", "标签打印记数",
                 MessageBoxButton.OK, MessageBoxImage.Warning);
             box.Focus();

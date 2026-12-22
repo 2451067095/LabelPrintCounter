@@ -270,16 +270,16 @@ public sealed class StateAndQuantityTests
     }
 
     [Fact]
-    public void Finalize_CleanDisappearanceWithMostPages_UsesTotalPages()
+    public void Finalize_CleanDisappearanceWithMostPages_KeepsObserved()
     {
         var job = Job(JobLifecycleState.Printing, total: 1000, peak: 890,
             statusFlags: JobStatusFlags.Printing);
 
         var result = JobFinalizationResolver.Resolve(job);
 
-        Assert.Equal(JobLifecycleState.Completed, result.Status);
-        Assert.Equal(1000, result.RegisteredQuantity);
-        Assert.Equal(QuantitySource.TotalPagesEstimate, result.QuantitySource);
+        Assert.Equal(JobLifecycleState.PartiallyPrinted, result.Status);
+        Assert.Equal(890, result.RegisteredQuantity);
+        Assert.Equal(QuantitySource.ActualPagesPrinted, result.QuantitySource);
         Assert.Equal(QuantityConfidence.Estimated, result.QuantityConfidence);
         Assert.True(result.NeedsReview);
     }
@@ -428,13 +428,13 @@ public sealed class StateAndQuantityTests
         var eventDecision = PageCountResolver.ResolveFinal(JobLifecycleState.Completed, withEvent);
         Assert.Equal(800, eventDecision.Quantity);
 
-        // 尾页未刷新（采到 786/800，98%），按份数补足为 800 并标记估算/待复核。
+        // 没有完成证据时只保留原始总页估计，不补至份数。
         var nearComplete = Job(JobLifecycleState.Completed, total: 786, peak: 0);
         nearComplete.Copies = 800;
         var finalization = JobFinalizationResolver.Resolve(nearComplete);
         Assert.Equal(JobLifecycleState.PendingConfirmation, finalization.Status);
-        Assert.Equal(800, finalization.RegisteredQuantity);
-        Assert.Equal(QuantityConfidence.Estimated, finalization.QuantityConfidence);
+        Assert.Equal(786, finalization.RegisteredQuantity);
+        Assert.Equal(QuantityConfidence.Pending, finalization.QuantityConfidence);
         Assert.True(finalization.NeedsReview);
     }
 

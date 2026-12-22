@@ -59,7 +59,7 @@ public partial class EventsView : UserControl, IRefreshableView
                 return;
             }
 
-            var events = await _services.Events.QueryAsync(query, CancellationToken.None);
+            var events = await Task.Run(() => _services.Events.QueryAsync(query, CancellationToken.None));
             var rows = events.Select(evt => new EventRow(evt)).ToList();
             _allRows = rows;
             EventsPager.Configure(rows.Count, resetPage: true);
@@ -95,7 +95,7 @@ public partial class EventsView : UserControl, IRefreshableView
         IReadOnlyList<string> printerNames;
         try
         {
-            printerNames = await _services.Jobs.GetPrinterNamesAsync(CancellationToken.None);
+            printerNames = await Task.Run(() => _services.Jobs.GetPrinterNamesAsync(CancellationToken.None));
         }
         catch (Exception ex)
         {
@@ -250,16 +250,16 @@ public partial class EventsView : UserControl, IRefreshableView
     {
         if (!TryBuildQuery(100_000, out var query, out var error))
         {
-            MessageBox.Show(Window.GetWindow(this), error, "标签打印记数", MessageBoxButton.OK, MessageBoxImage.Warning);
+            ViewMessage.Show(Window.GetWindow(this), error, "标签打印记数", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
         try
         {
-            var events = await _services.Events.QueryAsync(query, CancellationToken.None);
+            var events = await Task.Run(() => _services.Events.QueryAsync(query, CancellationToken.None));
             if (events.Count == 0)
             {
-                MessageBox.Show(Window.GetWindow(this), "当前筛选条件下没有可导出的事件。", "标签打印记数",
+                ViewMessage.Show(Window.GetWindow(this), "当前筛选条件下没有可导出的事件。", "标签打印记数",
                     MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
@@ -286,13 +286,13 @@ public partial class EventsView : UserControl, IRefreshableView
             }
 
             FooterStatusText.Text = $"已导出 {events.Count} 条：{System.IO.Path.GetFileName(filePath)}";
-            MessageBox.Show(Window.GetWindow(this), $"已导出 {events.Count} 条事件。\n{filePath}", "导出成功",
+            ViewMessage.Show(Window.GetWindow(this), $"已导出 {events.Count} 条事件。\n{filePath}", "导出成功",
                 MessageBoxButton.OK, MessageBoxImage.Information);
         }
         catch (Exception ex)
         {
             _services.Logger.Error("导出异常记录失败", ex);
-            MessageBox.Show(Window.GetWindow(this), "导出失败：" + ex.Message, "标签打印记数",
+            ViewMessage.Show(Window.GetWindow(this), "导出失败：" + ex.Message, "标签打印记数",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }

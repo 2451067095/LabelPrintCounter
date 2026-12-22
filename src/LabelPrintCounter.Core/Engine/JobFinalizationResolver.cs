@@ -34,23 +34,7 @@ public static class JobFinalizationResolver
         var decision = PageCountResolver.ResolveFinal(finalState, job);
         var preserveManual = job.QuantitySource == QuantitySource.Manual;
         var quantity = decision.Quantity;
-        // 份数来自 DEVMODE/805 推断时，即使页数对齐也按“估算/需复核”，不标为已确认。
-        var confidence = job.Copies > 1 && decision.Confidence == QuantityConfidence.Confirmed
-            ? QuantityConfidence.Estimated
-            : decision.Confidence;
-        // 大份数任务尾页常来不及刷新（如 800 份只采到 786/799 页，实际已打印完）：
-        // 已采到 90% 以上且非取消/失败时，按份数补足，并标记估算待复核。
-        if (!preserveManual &&
-            job.Copies > 1 &&
-            quantity > 0 &&
-            quantity < job.Copies &&
-            quantity * 10L >= job.Copies * 9L &&
-            finalState is JobLifecycleState.Completed or JobLifecycleState.CompletedAfterRecovery or JobLifecycleState.PendingConfirmation)
-        {
-            quantity = job.Copies;
-            confidence = QuantityConfidence.Estimated;
-        }
-
+        var confidence = decision.Confidence;
         var needsReview = finalState is JobLifecycleState.Completed or JobLifecycleState.CompletedAfterRecovery
             ? confidence != QuantityConfidence.Confirmed
             : true;
@@ -134,7 +118,8 @@ public static class JobFinalizationResolver
 
         // 3.1 页数已足够：完成/恢复后完成。队列快照的直接证据优先于管理日志的失败证据，
         //    因为打印服务可能在失败事件之后由重试/重新提交完成任务。
-        if (total > 0 && peak >= total)
+        var target = (long)Math.Max(1, job.Copies) * Math.Max(1, job.TemplateExpectedPages);
+        if (total > 0 && peak >= total && (job.Copies <= 1 || peak >= target))
         {
             return job.HadInterruption && job.Recovered
                 ? JobLifecycleState.CompletedAfterRecovery
@@ -146,17 +131,9 @@ public static class JobFinalizationResolver
             return JobLifecycleState.Failed;
         }
 
-        // 4. 正常消失且已采到至少 80% 总页数：常见于任务从队列移除、末尾页数尚未刷新，
-        //    在没有错误/删除/中断/失败证据时按总页数估算完成（标记为估算/需复核），避免 890/999 被定格。
-        if (total > 0 && peak > 0 && peak * 5 >= total * 4 &&
-            job.EventLogOutcome == EventLogOutcome.None &&
-            HasCleanLastObservation(job) &&
-            (!job.HadInterruption || job.Recovered))
-        {
-            return job.HadInterruption && job.Recovered
-                ? JobLifecycleState.CompletedAfterRecovery
-                : JobLifecycleState.Completed;
-        }
+        // 队列消失可能是取消、断线或卡纸。进度比例本身不能证明完成。
+        if (job.Copies > 1 && peak >= total && peak > 0 && peak < target)
+            return JobLifecycleState.PendingConfirmation;
 
         // 5. 已打印部分页数但未完成：部分打印。
         if (total > 0 && peak > 0 && peak < total)
@@ -224,19 +201,15 @@ public static class JobFinalizationResolver
         {
             parts.Add("任务曾中断且未观察到恢复");
         }
-        if (state is JobLifecycleState.Completed or JobLifecycleState.CompletedAfterRecovery)
+        if (job.QuantitySource == QuantitySource.Manual)
+            parts.Add("保留人工登记数量");
+        else if (state is JobLifecycleState.Completed or JobLifecycleState.CompletedAfterRecovery)
         {
-            if (HasPrintedOrCompleteFlag(job))
-            {
-                parts.Add("队列状态已报告打印完成，按总页数登记");
-            }
-            else if (job.TotalPages > 0 &&
-                     Math.Max(job.PagesPrinted, job.PagesPrintedPeak) is var observed &&
-                     observed > 0 && observed < job.TotalPages && observed * 5 >= job.TotalPages * 4)
-            {
-                parts.Add("末尾页数未采全，按总页数估算完成");
-            }
+            if (HasPrintedOrCompleteFlag(job)) parts.Add("队列状态已报告完成");
+            if (job.Copies > 1)
+                parts.Add($"份数 {job.Copies}，模板每份页数 {(job.TemplateExpectedPages > 0 ? job.TemplateExpectedPages.ToString() : "未知")}，估算需复核");
         }
+
         return string.Join("；", parts);
     }
 }

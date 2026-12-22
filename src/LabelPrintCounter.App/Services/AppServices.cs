@@ -230,6 +230,45 @@ public sealed class AppServices
     }
 
     /// <summary>
+    /// “清除运行缓存（保留业务数据）”：立即删除日志归档/旧解压缓存/诊断临时目录，
+    /// 压缩 SQLite WAL，并清理内存缓存；不删除 print_jobs / print_events / audit_log、设置或当前活动日志。
+    /// </summary>
+    public RuntimeCacheClearResult ClearRuntimeCaches()
+    {
+        lock (_cacheCleanupGate)
+        {
+            var walPath = Paths.DatabasePath + "-wal";
+            var walBefore = File.Exists(walPath) ? new FileInfo(walPath).Length : 0;
+            var cache = CacheCleanup.ClearAllArchives();
+            var databaseMessage = "SQLite WAL 压缩跳过";
+            try
+            {
+                databaseMessage = Monitor.HasActiveJobs
+                    ? "打印任务进行中，跳过 SQLite WAL 压缩"
+                    : DataCleanup.CheckpointAndOptimize();
+            }
+            catch (Exception ex)
+            {
+                databaseMessage = "SQLite WAL 压缩失败：" + ex.Message;
+                Logger.Error("清除运行缓存时压缩 SQLite WAL 失败", ex);
+            }
+
+            Monitor.ClearRuntimeCaches();
+            if (!Monitor.HasActiveJobs)
+            {
+                OfficeContext.ClearHistory();
+            }
+
+            Host?.Wake();
+            var walAfter = File.Exists(walPath) ? new FileInfo(walPath).Length : 0;
+            Logger.Info(
+                $"清除运行缓存：删除日志归档 {cache.LogFilesDeleted} 个、缓存/临时目录 {cache.CacheDirectoriesDeleted} 个，" +
+                $"释放 {cache.BytesFreed} 字节；{databaseMessage}；WAL {walBefore} -> {walAfter} 字节；业务数据未改动。");
+            return new RuntimeCacheClearResult(cache, databaseMessage, walBefore, walAfter);
+        }
+    }
+
+    /// <summary>
     /// 执行一次业务数据清理；若开启“清理前备份”且确实有记录将删除，先做 SQLite 在线备份（保留最近 5 份）。
     /// 备份失败时中止此次业务清理并返回错误，避免在没有安全网的情况下删除不可恢复的数据。
     /// </summary>
@@ -387,3 +426,9 @@ public sealed class AppServices
         }
     }
 }
+
+public sealed record RuntimeCacheClearResult(
+    CacheCleanupResult Cache,
+    string DatabaseMessage,
+    long WalBytesBefore,
+    long WalBytesAfter);

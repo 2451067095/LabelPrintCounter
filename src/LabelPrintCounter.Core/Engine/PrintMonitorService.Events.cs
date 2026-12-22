@@ -6,10 +6,8 @@ public sealed partial class PrintMonitorService
 {
     private readonly List<RenderingCopyHint> _renderingCopyHints = new();
 
-    private sealed record RenderingCopyHint(int JobId, int Copies, string PrinterName, DateTime TimeUtc);
-
     /// <summary>
-    /// 记录事件 805（RenderJobDiag）中的份数；307 的 PagesPrinted 只是单份页数，
+    /// 记录事件 805（RenderJobDiag）中的份数；307 的 PagesPrinted 可能只是单份页数，
     /// 需用同一 JobId 的 805 Copies 才能还原总打印量。仅在 Copies&gt;1 时保留。
     /// </summary>
     private void RememberRenderingCopies(PrintLogEvent logEvent)
@@ -19,16 +17,15 @@ public sealed partial class PrintMonitorService
             return;
         }
 
-        _renderingCopyHints.Add(new RenderingCopyHint(
-            logEvent.JobId.Value,
-            logEvent.Copies.Value,
-            logEvent.PrinterName ?? string.Empty,
-            logEvent.TimeCreatedUtc));
-        _renderingCopyHints.RemoveAll(h => h.TimeUtc < logEvent.TimeCreatedUtc.AddHours(-2));
+        var hint = new RenderingCopyHint(logEvent.JobId.Value, logEvent.Copies.Value,
+            logEvent.PrinterName ?? string.Empty, logEvent.TimeCreatedUtc);
+        // 批量回读时只合并相同时间的重复提示，保留 JobId 复用前的旧批次。
+        _renderingCopyHints.RemoveAll(h => h == hint);
+        _renderingCopyHints.Add(hint);
     }
 
     /// <summary>
-    /// 给 307 完成事件匹配最近的 805 份数（同 JobId、30 分钟内、优先同打印机），匹配后消费该提示。
+    /// 同编号、30 分钟内优先匹配同一打印机，拒绝借用其他打印机的份数。
     /// WPS 等应用把多份展开成多次渲染时，307 的 PagesPrinted 往往只有 1（单份页数）。
     /// </summary>
     private int? TakeRenderingCopies(PrintLogEvent completed)
@@ -42,7 +39,8 @@ public sealed partial class PrintMonitorService
         var latest = completed.TimeCreatedUtc.AddSeconds(2);
         var matches = _renderingCopyHints
             .Where(h => h.JobId == completed.JobId && h.TimeUtc >= earliest && h.TimeUtc <= latest)
-            .OrderByDescending(h => h.TimeUtc)
+            .OrderByDescending(h => h.TimeUtc <= completed.TimeCreatedUtc)
+            .ThenByDescending(h => h.TimeUtc)
             .ToList();
         if (matches.Count == 0)
         {
@@ -53,7 +51,9 @@ public sealed partial class PrintMonitorService
                        !string.IsNullOrWhiteSpace(h.PrinterName) &&
                        !string.IsNullOrWhiteSpace(completed.PrinterName) &&
                        JobIdentity.PrinterEquals(h.PrinterName, completed.PrinterName))
-                   ?? matches[0];
+                   ?? (matches.Count == 1 && string.IsNullOrWhiteSpace(matches[0].PrinterName)
+                       ? matches[0] : null);
+        if (best is null) return null;
         _renderingCopyHints.Remove(best);
         return best.Copies;
     }
@@ -253,19 +253,18 @@ public sealed partial class PrintMonitorService
             var candidate = candidates[0];
             if (candidate.Status is JobLifecycleState.Completed or JobLifecycleState.CompletedAfterRecovery)
             {
-                if (candidate.QuantitySource == QuantitySource.Manual)
-                {
-                    return;
-                }
-
-                var currentPeak = Math.Max(candidate.PagesPrinted, candidate.PagesPrintedPeak);
-                var currentBest = Math.Max(candidate.RegisteredQuantity, currentPeak);
+                var currentBest = Math.Max(candidate.RegisteredQuantity, Math.Max(candidate.PagesPrinted, candidate.PagesPrintedPeak));
                 var incomingPages = logEvent.PagesPrinted.GetValueOrDefault();
                 var incomingCopies = logEvent.Copies.GetValueOrDefault();
-                // 307 页数不高于已登记值时，通常不修订；但若 805 给出了份数（>1），仍可能把
-                // “1 页 × 800 份”从旧的 1 修正为 800，因此这种情况下允许继续。
-                if (incomingPages <= currentBest && incomingCopies <= 1)
+                if (candidate.QuantitySource == QuantitySource.Manual ||
+                    (incomingPages <= currentBest && incomingCopies <= 1))
                 {
+                    // 补到的 307 也是核对依据。单独保留原始页数，绝不重复增加登记数或覆盖人工修正。
+                    var evidence = BuildEventLogJobEvent(candidate, logEvent, PrintEventType.Completed, now,
+                        MakeEventSourceKey(logEvent), "完成日志已匹配，保留原登记数量。", DescribeCompletedEvent(logEvent),
+                        $"EVENT={logEvent.EventId}");
+                    evidence.Pages = logEvent.PagesPrinted;
+                    await InsertEventAsync(evidence, cancellationToken).ConfigureAwait(false);
                     return;
                 }
 

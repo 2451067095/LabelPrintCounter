@@ -88,18 +88,24 @@ public sealed class FileLogger
     private string BuildArchivePath(DateTime lastWrite)
     {
         var directory = Path.GetDirectoryName(_path) ?? string.Empty;
+        var stem = Path.GetFileNameWithoutExtension(_path);
+        if (string.IsNullOrWhiteSpace(stem))
+        {
+            stem = "app";
+        }
+
         var date = lastWrite.ToString("yyyyMMdd");
-        var candidate = Path.Combine(directory, $"app-{date}.log");
+        var candidate = Path.Combine(directory, $"{stem}-{date}.log");
         if (!File.Exists(candidate))
         {
             return candidate;
         }
 
-        candidate = Path.Combine(directory, $"app-{lastWrite:yyyyMMdd-HHmmss}.log");
+        candidate = Path.Combine(directory, $"{stem}-{lastWrite:yyyyMMdd-HHmmss}.log");
         var suffix = 1;
         while (File.Exists(candidate))
         {
-            candidate = Path.Combine(directory, $"app-{lastWrite:yyyyMMdd-HHmmss}-{suffix}.log");
+            candidate = Path.Combine(directory, $"{stem}-{lastWrite:yyyyMMdd-HHmmss}-{suffix}.log");
             suffix++;
         }
 

@@ -13,7 +13,8 @@ public sealed record WpsBridgeContextMessage(
     string? BridgeId,
     string? WorkbookName,
     string? WorkbookFullName,
-    string? SheetName);
+    string? SheetName,
+    string[]? SelectedSheets = null);
 
 /// <summary>WPS 回环 HTTP 服务状态。</summary>
 public sealed record WpsBridgeServerStatus(

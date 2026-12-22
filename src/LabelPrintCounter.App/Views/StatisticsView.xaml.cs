@@ -107,16 +107,20 @@ public partial class StatisticsView : UserControl, IRefreshableView
                 ? "全部打印机"
                 : string.Join("、", selectedPrinters);
 
-            var todaySummary = await _services.Jobs.GetSummaryAsync(
-                todayFromUtc, todayToUtc, CancellationToken.None, selectedPrinters);
-            var rangeSummary = await _services.Jobs.GetSummaryAsync(
-                rangeFromUtc, rangeEndUtc, CancellationToken.None, selectedPrinters);
-            var categories = await _services.Jobs.GetCategoryStatsAsync(
-                rangeFromUtc, rangeEndUtc, CancellationToken.None, selectedPrinters);
-            var printers = await _services.Jobs.GetPrinterStatsAsync(
-                rangeFromUtc, rangeEndUtc, CancellationToken.None, selectedPrinters);
-            var labels = await _services.Jobs.GetLabelStatsAsync(
-                rangeFromUtc, rangeEndUtc, CancellationToken.None, groupByTemplate, selectedPrinters);
+            var (todaySummary, rangeSummary, categories, printers, labels, labelRows) = await Task.Run(async () =>
+            {
+                var todaySummary = await _services.Jobs.GetSummaryAsync(
+                    todayFromUtc, todayToUtc, CancellationToken.None, selectedPrinters);
+                var rangeSummary = await _services.Jobs.GetSummaryAsync(
+                    rangeFromUtc, rangeEndUtc, CancellationToken.None, selectedPrinters);
+                var categories = await _services.Jobs.GetCategoryStatsAsync(
+                    rangeFromUtc, rangeEndUtc, CancellationToken.None, selectedPrinters);
+                var printers = await _services.Jobs.GetPrinterStatsAsync(
+                    rangeFromUtc, rangeEndUtc, CancellationToken.None, selectedPrinters);
+                var labels = await _services.Jobs.GetLabelStatsAsync(
+                    rangeFromUtc, rangeEndUtc, CancellationToken.None, groupByTemplate, selectedPrinters);
+                return (todaySummary, rangeSummary, categories, printers, labels, labels.Select(LabelStatRow.From).ToList());
+            });
 
             _todaySummary = todaySummary;
             _rangeSummary = rangeSummary;
@@ -140,7 +144,7 @@ public partial class StatisticsView : UserControl, IRefreshableView
             RangeCompletedText.Text = rangeSummary.CompletedLikeCount.ToString("N0");
             RangeAbnormalText.Text = rangeSummary.AbnormalCount.ToString("N0");
             RangeNeedsReviewText.Text = rangeSummary.NeedsReviewCount.ToString("N0");
-            _labelRows = labels.Select(LabelStatRow.From).ToList();
+            _labelRows = labelRows;
             LabelPager.Configure(_labelRows.Count, resetPage: true);
             RenderLabelPage();
             CategoryPager.Configure(categories.Count, resetPage: true);
@@ -206,7 +210,7 @@ public partial class StatisticsView : UserControl, IRefreshableView
         var historical = new List<string>();
         try
         {
-            historical = (await _services.Jobs.GetPrinterNamesAsync(CancellationToken.None))
+            historical = (await Task.Run(() => _services.Jobs.GetPrinterNamesAsync(CancellationToken.None)))
                 .Where(name => !string.IsNullOrWhiteSpace(name))
                 .Select(name => name.Trim())
                 .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -855,13 +859,13 @@ public partial class StatisticsView : UserControl, IRefreshableView
                 _labels,
                 _printerFilterLabel);
             FooterStatusText.Text = $"统计已导出：{System.IO.Path.GetFileName(filePath)}";
-            MessageBox.Show(Window.GetWindow(this), "统计 Excel 已导出。\n" + filePath, "导出成功",
+            ViewMessage.Show(Window.GetWindow(this), "统计 Excel 已导出。\n" + filePath, "导出成功",
                 MessageBoxButton.OK, MessageBoxImage.Information);
         }
         catch (Exception ex)
         {
             _services.Logger.Error("导出统计 Excel 失败", ex);
-            MessageBox.Show(Window.GetWindow(this), "导出失败：" + ex.Message, "标签打印记数",
+            ViewMessage.Show(Window.GetWindow(this), "导出失败：" + ex.Message, "标签打印记数",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
@@ -875,7 +879,7 @@ public partial class StatisticsView : UserControl, IRefreshableView
 
         if (_labels.Count == 0)
         {
-            MessageBox.Show(Window.GetWindow(this), "当前筛选没有可导出的标签/文档汇总。", "标签打印记数",
+            ViewMessage.Show(Window.GetWindow(this), "当前筛选没有可导出的标签/文档汇总。", "标签打印记数",
                 MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
@@ -892,7 +896,7 @@ public partial class StatisticsView : UserControl, IRefreshableView
 
         if (_categories.Count == 0)
         {
-            MessageBox.Show(Window.GetWindow(this), "当前范围没有可导出的品类统计。", "标签打印记数",
+            ViewMessage.Show(Window.GetWindow(this), "当前范围没有可导出的品类统计。", "标签打印记数",
                 MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
@@ -909,7 +913,7 @@ public partial class StatisticsView : UserControl, IRefreshableView
 
         if (_printers.Count == 0)
         {
-            MessageBox.Show(Window.GetWindow(this), "当前范围没有可导出的打印机统计。", "标签打印记数",
+            ViewMessage.Show(Window.GetWindow(this), "当前范围没有可导出的打印机统计。", "标签打印记数",
                 MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
@@ -934,13 +938,13 @@ public partial class StatisticsView : UserControl, IRefreshableView
 
             export(filePath, rows);
             FooterStatusText.Text = $"已导出：{System.IO.Path.GetFileName(filePath)}";
-            MessageBox.Show(Window.GetWindow(this), $"{name} CSV 已导出。\n{filePath}", "导出成功",
+            ViewMessage.Show(Window.GetWindow(this), $"{name} CSV 已导出。\n{filePath}", "导出成功",
                 MessageBoxButton.OK, MessageBoxImage.Information);
         }
         catch (Exception ex)
         {
             _services.Logger.Error($"导出{name} CSV 失败", ex);
-            MessageBox.Show(Window.GetWindow(this), "导出失败：" + ex.Message, "标签打印记数",
+            ViewMessage.Show(Window.GetWindow(this), "导出失败：" + ex.Message, "标签打印记数",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
@@ -952,7 +956,7 @@ public partial class StatisticsView : UserControl, IRefreshableView
             return true;
         }
 
-        MessageBox.Show(Window.GetWindow(this), "请等待统计加载完成后再导出。", "标签打印记数",
+        ViewMessage.Show(Window.GetWindow(this), "请等待统计加载完成后再导出。", "标签打印记数",
             MessageBoxButton.OK, MessageBoxImage.Information);
         return false;
     }
@@ -962,8 +966,8 @@ public partial class StatisticsView : UserControl, IRefreshableView
         public string LabelName { get; init; } = string.Empty;
         public string SearchName { get; init; } = string.Empty;
         public int JobCount { get; init; }
-        public int RegisteredQuantity { get; init; }
-        public int TotalPages { get; init; }
+        public long RegisteredQuantity { get; init; }
+        public long TotalPages { get; init; }
         public int CompletedCount { get; init; }
         public int AbnormalCount { get; init; }
         public string LastPrintedText { get; init; } = string.Empty;

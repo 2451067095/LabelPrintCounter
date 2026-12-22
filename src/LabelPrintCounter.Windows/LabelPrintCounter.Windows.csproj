@@ -3,17 +3,26 @@
     <TargetFramework>net10.0-windows</TargetFramework>
     <RootNamespace>LabelPrintCounter.Windows</RootNamespace>
     <AssemblyName>LabelPrintCounter.Windows</AssemblyName>
+    <!-- Excel 界面识别（UIAutomation）跨 32/64 位读取活动工作表；与 WPS COM 劫持无关。 -->
+    <UseWPF>true</UseWPF>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\LabelPrintCounter.Core\LabelPrintCounter.Core.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.0" />
-    <PackageReference Include="System.Diagnostics.EventLog" Version="10.0.0" />
+    <!-- UseWPF 会改变 SDK 的隐式 using 集合；补回 System.IO，保持原代码兼容。 -->
+    <Using Include="System.IO" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- 10.0.0 通过 SQLitePCLRaw 2.1.11 间接引入被 GHSA-2m69-gcr7-jv3q（高危）覆盖的 SQLite；10.0.16 使用 2.1.14 修复。 -->
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16" />
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="WpsBridge\Addin\manifest.xml" LogicalName="LabelPrintCounter.Windows.WpsBridge.Addin.manifest.xml" />
     <EmbeddedResource Include="WpsBridge\Addin\ribbon.xml" LogicalName="LabelPrintCounter.Windows.WpsBridge.Addin.ribbon.xml" />
     <EmbeddedResource Include="WpsBridge\Addin\main.js" LogicalName="LabelPrintCounter.Windows.WpsBridge.Addin.main.js" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="LabelPrintCounter.Tests" />
   </ItemGroup>
 </Project>

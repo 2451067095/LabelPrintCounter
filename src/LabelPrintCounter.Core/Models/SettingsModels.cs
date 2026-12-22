@@ -31,18 +31,23 @@ public sealed class AppSettings
     public bool AutoCleanCacheEnabled { get; set; } = true;
     /// <summary>自动清理保留天数，默认 7 天；历史版本中 0 表示关闭。</summary>
     public int CacheRetentionDays { get; set; } = 7;
-    /// <summary>是否自动清理已勾选的业务数据范围（启动/每 6 小时）；与日志/缓存自动清理独立，默认开启但业务范围默认不勾选。</summary>
+    /// <summary>是否自动清理已勾选的业务数据范围（启动/每 6 小时）；与日志/缓存自动清理独立，默认开启。</summary>
     public bool AutoCleanBusinessEnabled { get; set; } = true;
     /// <summary>清理业务数据前是否先备份数据库到 backups 目录（保留最近 5 份），默认开启。</summary>
     public bool BackupBeforeCleanup { get; set; } = true;
-    /// <summary>是否自动/手动清理早于业务数据保留期的终态历史任务（统计分析随之减少）。默认关闭，避免误删历史。</summary>
-    public bool CleanHistoryEnabled { get; set; }
-    /// <summary>是否清理早于业务数据保留期的异常事件记录。默认关闭。</summary>
-    public bool CleanEventsEnabled { get; set; }
-    /// <summary>是否清理早于业务数据保留期的人工审核/修改记录。默认关闭。</summary>
-    public bool CleanAuditEnabled { get; set; }
-    /// <summary>业务数据保留天数，默认 180 天（1–3650）；仅在勾选对应清理范围时生效。</summary>
-    public int DataRetentionDays { get; set; } = 180;
+    /// <summary>是否自动/手动清理早于业务数据保留期的终态历史任务（统计分析随之减少）。默认开启。</summary>
+    public bool CleanHistoryEnabled { get; set; } = true;
+    /// <summary>是否清理早于业务数据保留期的异常事件记录。默认开启。</summary>
+    public bool CleanEventsEnabled { get; set; } = true;
+    /// <summary>是否清理早于业务数据保留期的人工审核/修改记录。默认开启。</summary>
+    public bool CleanAuditEnabled { get; set; } = true;
+    /// <summary>业务数据保留天数，默认 30 天（1–3650）；普通打印任务无需长期保留统计。仅在勾选对应清理范围时生效。</summary>
+    public int DataRetentionDays { get; set; } = 30;
+    /// <summary>
+    /// 清理默认值迁移版本：旧版 JSON 无此字段（读为 0），首次加载时一次性改为
+    /// “业务范围全开 + 30 天 + 自动清理 + 清理前备份”；v1.8.10 起保存为 2，用户后续自定义不再被覆盖。
+    /// </summary>
+    public int CleanupDefaultsVersion { get; set; }
 
     public AppSettings Clone()
     {
@@ -72,6 +77,7 @@ public sealed class AppSettings
             CleanEventsEnabled = CleanEventsEnabled,
             CleanAuditEnabled = CleanAuditEnabled,
             DataRetentionDays = DataRetentionDays,
+            CleanupDefaultsVersion = CleanupDefaultsVersion,
         };
     }
 
@@ -216,9 +222,12 @@ public sealed class EventLogWatermark
     public DateTime? LastCheckedAtUtc { get; set; }
 }
 
+public sealed record RenderingCopyHint(int JobId, int Copies, string PrinterName, DateTime TimeUtc);
+
 public sealed class EventLogWatermarkState
 {
     public Dictionary<string, EventLogWatermark> Logs { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public List<RenderingCopyHint> PendingCopies { get; set; } = new();
 }
 
 public static class SettingsKeys

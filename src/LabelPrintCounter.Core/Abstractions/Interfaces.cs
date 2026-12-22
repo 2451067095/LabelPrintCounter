@@ -38,6 +38,12 @@ public interface IJobPagePeakSource
         out int copies);
 }
 
+/// <summary>可清理运行时内存缓存的组件（打印机列表缓存等）；不影响业务数据与活动任务快照。</summary>
+public interface IRuntimeCacheClearable
+{
+    void ClearRuntimeCaches();
+}
+
 /// <summary>事件日志采集器：读取 PrintService 日志、检测日志状态并提供启用入口。</summary>
 public interface IPrintEventLogSource
 {

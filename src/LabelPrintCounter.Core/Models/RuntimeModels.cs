@@ -114,6 +114,10 @@ public sealed class MonitorHealth
     public string QueueError { get; set; } = string.Empty;
     public bool EventLogReadEnabled { get; set; }
     public DateTime? LastEventLogPollAtUtc { get; set; }
+    public DateTime? LastOperationalReadUtc { get; set; }
+    public long CompletedLogCount { get; set; }
+    public long RenderingLogCount { get; set; }
+    public long FailedLogCount { get; set; }
     public DateTime? LastEventConsumedAtUtc { get; set; }
     public List<MonitorIssue> Issues { get; set; } = new();
     public List<CollectorFailure> CollectorFailures { get; set; } = new();
