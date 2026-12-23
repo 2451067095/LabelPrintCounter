@@ -4,7 +4,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <Deterministic>true</Deterministic>
-    <Version>1.8.11</Version>
+    <Version>1.8.12</Version>
     <Authors>深圳市顺嘉印刷有限公司</Authors>
     <Company>深圳市顺嘉印刷有限公司</Company>
     <Product>标签打印记数</Product>

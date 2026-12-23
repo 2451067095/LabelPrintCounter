@@ -103,6 +103,78 @@ public sealed partial class PrintMonitorService
                Math.Abs((anchor - nowUtc).TotalHours) <= 24;
     }
 
+    /// <summary>
+    /// 事件日志匹配终态任务的时间窗口：任务在事件发生时仍处于生命周期内（首次发现后、原始结束前），
+    /// 且原始结束时间距事件不超过 2 分钟。JobId 会在高负荷下很快回绕，旧版按“文档名兼容 + 24 小时”匹配
+    /// 会把“打印文档”（未开启文档名策略）的 307 事件挂到几天前同 JobId 的旧任务上，留下待确认并污染旧记录。
+    /// </summary>
+    private static readonly TimeSpan EventLifecycleMatchWindow = TimeSpan.FromMinutes(2);
+
+    /// <summary>
+    /// 事件日志找不到活动任务时，按“打印机 + JobId + 事件时间落在任务原始生命周期内”选择终态任务。
+    /// 不再用文档名作为硬过滤：未开启文档名策略时 307/310 的文档名统一是“打印文档”，
+    /// 旧任务可能恰好同名，而当前任务反而是“示例标签.xlsx”。优先原始结束时间最近者；
+    /// 仅当 2 秒内仍有多个候选时，用文档名做次要判据。
+    /// </summary>
+    private async Task<PrintJobRecord?> FindRecentTerminalJobForEventAsync(
+        PrintLogEvent logEvent,
+        CancellationToken cancellationToken)
+    {
+        if (logEvent.JobId is not > 0 || string.IsNullOrWhiteSpace(logEvent.PrinterName))
+        {
+            return null;
+        }
+
+        var candidates = await _jobs.FindByPrinterAndJobIdAsync(
+                logEvent.PrinterName, logEvent.JobId.Value, cancellationToken)
+            .ConfigureAwait(false);
+        var matches = new List<(PrintJobRecord Job, double EndDistance, double AnchorDistance, bool DocumentCompatible)>();
+        foreach (var job in candidates)
+        {
+            if (!job.IsTerminal)
+            {
+                continue;
+            }
+
+            var firstSeen = job.FirstSeenUtc;
+            var originalEnd = job.DisappearedAtUtc ?? job.EndedAtUtc ?? job.LastUpdatedUtc;
+            var eventTime = logEvent.TimeCreatedUtc;
+            if (eventTime < firstSeen.AddSeconds(-2) || eventTime > originalEnd.Add(EventLifecycleMatchWindow))
+            {
+                continue;
+            }
+
+            var anchor = job.EndedAtUtc ?? job.LastUpdatedUtc;
+            matches.Add((
+                job,
+                Math.Abs((originalEnd - eventTime).TotalSeconds),
+                Math.Abs((anchor - eventTime).TotalSeconds),
+                JobIdentity.DocumentNamesCompatible(job.DocumentName, logEvent.DocumentName)));
+        }
+
+        if (matches.Count == 0)
+        {
+            return null;
+        }
+
+        var nearestEnd = matches.Min(m => m.EndDistance);
+        var near = matches.Where(m => m.EndDistance <= nearestEnd + 2).ToList();
+        var compatible = near
+            .Where(m => m.DocumentCompatible)
+            .OrderBy(m => m.EndDistance)
+            .ThenBy(m => m.AnchorDistance)
+            .FirstOrDefault();
+        if (compatible.Job is not null)
+        {
+            return compatible.Job;
+        }
+
+        return matches
+            .OrderBy(m => m.EndDistance)
+            .ThenBy(m => m.AnchorDistance)
+            .First().Job;
+    }
+
     private static bool IsTemporallyCloseWithin(PrintJobRecord record, DateTime eventTimeUtc, TimeSpan tolerance)
     {
         var anchor = record.EndedAtUtc ?? record.LastUpdatedUtc;
@@ -227,30 +299,9 @@ public sealed partial class PrintMonitorService
             return;
         }
 
-        var allCandidates = (await _jobs.FindByPrinterAndJobIdAsync(
-                logEvent.PrinterName, logEvent.JobId.Value, cancellationToken).ConfigureAwait(false))
-            .Where(r => r.IsTerminal && IsTemporallyClose(r, logEvent.TimeCreatedUtc, now))
-            .OrderByDescending(r => r.LastUpdatedUtc)
-            .ToList();
-        var candidates = allCandidates
-            .Where(r => JobIdentity.DocumentNamesCompatible(r.DocumentName, logEvent.DocumentName))
-            .ToList();
-        if (candidates.Count == 0 && allCandidates.Count > 0)
+        var candidate = await FindRecentTerminalJobForEventAsync(logEvent, cancellationToken).ConfigureAwait(false);
+        if (candidate is not null)
         {
-            // 未开启“文档名写入事件日志”策略时，307 的文档名可能被脱敏；同打印机+JobId+15 分钟内
-            // 若只有一个终态候选，则允许按时间匹配，避免同一任务留下旧记录又新建一条补录记录。
-            var close = allCandidates
-                .Where(r => IsTemporallyCloseWithin(r, logEvent.TimeCreatedUtc, TimeSpan.FromMinutes(15)))
-                .ToList();
-            if (close.Count == 1)
-            {
-                candidates = close;
-            }
-        }
-
-        if (candidates.Count > 0)
-        {
-            var candidate = candidates[0];
             if (candidate.Status is JobLifecycleState.Completed or JobLifecycleState.CompletedAfterRecovery)
             {
                 var currentBest = Math.Max(candidate.RegisteredQuantity, Math.Max(candidate.PagesPrinted, candidate.PagesPrintedPeak));
@@ -364,16 +415,9 @@ public sealed partial class PrintMonitorService
             return;
         }
 
-        var candidates = (await _jobs.FindByPrinterAndJobIdAsync(
-                logEvent.PrinterName, logEvent.JobId.Value, cancellationToken).ConfigureAwait(false))
-            .Where(r => r.IsTerminal &&
-                        JobIdentity.DocumentNamesCompatible(r.DocumentName, logEvent.DocumentName) &&
-                        IsTemporallyClose(r, logEvent.TimeCreatedUtc, now))
-            .OrderByDescending(r => r.LastUpdatedUtc)
-            .ToList();
-        if (candidates.Count > 0)
+        var candidate = await FindRecentTerminalJobForEventAsync(logEvent, cancellationToken).ConfigureAwait(false);
+        if (candidate is not null)
         {
-            var candidate = candidates[0];
             if (candidate.Status is JobLifecycleState.Completed or JobLifecycleState.CompletedAfterRecovery)
             {
                 return;

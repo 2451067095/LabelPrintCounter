@@ -190,6 +190,40 @@ public partial class App : Application
             var settingsService = new SettingsService(settingsRepository, paths);
             var settings = await settingsService.LoadAsync();
             _logger.Info("启动阶段：设置已加载");
+
+            // 一次性修复历史事件归属错位（JobId 回绕 + 文档名被脱敏为“打印文档”导致旧任务抢走 307/310）。
+            // 只读诊断导出不修改数据库；正常启动在监控开始前执行一次，幂等且带标记。
+            if (!e.Args.Contains("--export-diagnostics", StringComparer.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    var repair = new EventLinkRepairService(jobs, events, settingsRepository);
+                    var repairReport = await repair.RepairOnceAsync();
+                    if (repairReport.AlreadyDone)
+                    {
+                        _logger.Info("事件日志归属修复：已完成（跳过）");
+                    }
+                    else if (repairReport.MovedEvents > 0 || repairReport.RestoredJobs > 0 || repairReport.RepairedTargetJobs > 0)
+                    {
+                        _logger.Info(
+                            $"事件日志归属修复完成：移动 {repairReport.MovedEvents} 条事件，修复 {repairReport.RepairedTargetJobs} 个任务，" +
+                            $"恢复 {repairReport.RestoredJobs} 个历史任务。");
+                        foreach (var sample in repairReport.Samples)
+                        {
+                            _logger.Info("  归属修复：" + sample);
+                        }
+                    }
+                    else
+                    {
+                        _logger.Info("事件日志归属修复：无需修复");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _logger.Error("事件日志归属修复失败（不阻塞启动）", ex);
+                }
+            }
+
             var eventLogSource = new PrintServiceEventLogSource();
             PrintLogPolicy.Apply(settings);
             string? logWarning = null;

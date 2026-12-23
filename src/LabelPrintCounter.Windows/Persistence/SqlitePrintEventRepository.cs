@@ -156,6 +156,29 @@ public sealed class SqlitePrintEventRepository : IPrintEventRepository
         return result;
     }
 
+    public async Task<bool> ReassignJobAsync(
+        long eventId,
+        long jobDbId,
+        string jobKey,
+        string documentName,
+        string notes,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = _factory.Open();
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            UPDATE print_events
+            SET job_db_id = $jobDbId, job_key = $jobKey, document_name = $documentName, notes = $notes
+            WHERE id = $id;
+            """;
+        command.Parameters.AddWithValue("$jobDbId", jobDbId);
+        command.Parameters.AddWithValue("$jobKey", jobKey);
+        command.Parameters.AddWithValue("$documentName", documentName);
+        command.Parameters.AddWithValue("$notes", notes);
+        command.Parameters.AddWithValue("$id", eventId);
+        return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) > 0;
+    }
+
     private static PrintEventRecord ReadEvent(SqliteDataReader reader) => new()
     {
         Id = SqliteValueHelpers.Long(reader, "id"),

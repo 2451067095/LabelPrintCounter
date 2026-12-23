@@ -92,6 +92,14 @@ public interface IPrintEventRepository
     Task<long> InsertAsync(PrintEventRecord record, CancellationToken cancellationToken);
     Task<IReadOnlyList<PrintEventRecord>> QueryAsync(EventQuery query, CancellationToken cancellationToken);
     Task<IReadOnlyList<PrintEventRecord>> GetByJobAsync(long jobDbId, CancellationToken cancellationToken);
+    /// <summary>把已有事件改挂到另一任务（用于 JobId 复用导致的历史事件归属修复）。</summary>
+    Task<bool> ReassignJobAsync(
+        long eventId,
+        long jobDbId,
+        string jobKey,
+        string documentName,
+        string notes,
+        CancellationToken cancellationToken);
 }
 
 public interface ICategoryRuleRepository

@@ -22,7 +22,8 @@ LabelPrintCounter.App (WPF UI / 托盘 / 设置 / 单实例 / 启动授权 / 打
 4. **模板/品类解析**：`OfficeContextTracker` 获取 Excel/WPS 当前工作簿与选中子表；`OfficeTemplateMatcher` 结合任务提交时间、批次序号与页数映射到标签模板；`CategoryRule` 规则匹配品类。
 5. **状态机与数量**：`JobStateMachine`、`JobFinalizationResolver` 与 `PageCountResolver` 根据队列/事件证据判定 Completed、CompletedAfterRecovery、Cancelled、Failed、PartiallyPrinted、PendingConfirmation 等状态并登记数量；`copies` 与 `template_expected_pages` 落库。
 6. **持久化**：仓储写入 `print_jobs`、`print_events`、`audit_log`、`printers`、`category_rules`、`settings`。SQLite WAL + `synchronous=NORMAL`；历史/统计查询在后台线程执行。
-7. **界面/导出**：实时任务、历史、异常、统计、修改记录与设置页读取数据；导出 CSV/Excel 支持当前筛选范围与汇总方式（不受分页影响）。v1.8.11 起导出前由 `ExportOptionsWindow` 选择字段/工作表：`ExportFieldCatalog` 定义各导出的字段、分组与预设（默认“标签名称+登记数量”），`PrintExportService` 按所选字段输出 CSV/XLSX；未指定字段的旧调用保持完整字段兼容。字段选择持久化在 `AppSettings`（`ExportJobFields/ExportEventFields/ExportLabelFields/ExportCategoryFields/ExportPrinterFields/ExportStatisticsSheets`）。统计 Excel 默认仅标签汇总两列，可选概览/品类/打印机工作表与标签字段；`SimpleXlsxWriter` 提供表头样式、冻结首行、自动筛选、列宽自适应与整数千分位。
+7. **事件日志归属（v1.8.12）**：307/310 找不到活动任务时，`FindRecentTerminalJobForEventAsync` 只接受同打印机+JobId、终态、且事件时间位于 `[FirstSeen-2s, DisappearedAt+2min]` 的任务，按原始消失时间距事件最近选择；文档名仅在 2 秒内并列时作次要判据。首次启动 `EventLinkRepairService` 修复历史错挂：仅移动晚于旧任务原始消失+2 分钟的事件，目标须生命周期覆盖且原始消失距事件 ≤120 秒；原始 307 页数取 `ErrorDescription` 的“页数 N”；旧任务按原始生命周期事件恢复（创建备注“份数 N”还原份数），目标任务重算；通过设置标记 `maintenance.event-link-repair.v1` 只执行一次，不删数据、不改表结构、幂等。
+8. **界面/导出**：实时任务、历史、异常、统计、修改记录与设置页读取数据；导出 CSV/Excel 支持当前筛选范围与汇总方式（不受分页影响）。v1.8.11 起导出前由 `ExportOptionsWindow` 选择字段/工作表：`ExportFieldCatalog` 定义各导出的字段、分组与预设（默认“标签名称+登记数量”），`PrintExportService` 按所选字段输出 CSV/XLSX；未指定字段的旧调用保持完整字段兼容。字段选择持久化在 `AppSettings`（`ExportJobFields/ExportEventFields/ExportLabelFields/ExportCategoryFields/ExportPrinterFields/ExportStatisticsSheets`）。统计 Excel 默认仅标签汇总两列，可选概览/品类/打印机工作表与标签字段；`SimpleXlsxWriter` 提供表头样式、冻结首行、自动筛选、列宽自适应与整数千分位。
 
 ## 主要模块
 

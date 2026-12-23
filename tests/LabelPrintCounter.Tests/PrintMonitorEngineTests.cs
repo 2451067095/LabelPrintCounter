@@ -309,6 +309,146 @@ public sealed class PrintMonitorEngineTests
     }
 
     [Fact]
+    public async Task EventLogCompleted_WhenOldJobSharesJobIdAndRedactedDocument_CompletesCurrentPendingJob()
+    {
+        using var db = TestDatabase.Create();
+        var oldTime = new DateTime(2026, 12, 15, 2, 0, 0, DateTimeKind.Utc);
+        var oldJob = new PrintJobRecord
+        {
+            JobKey = JobIdentity.BuildKey(TestData.PrinterName, 880, oldTime),
+            PrinterName = TestData.PrinterName,
+            JobId = 880,
+            DocumentName = "打印文档",
+            FirstSeenUtc = oldTime,
+            DisappearedAtUtc = oldTime.AddSeconds(1),
+            EndedAtUtc = oldTime.AddSeconds(1),
+            LastUpdatedUtc = oldTime.AddSeconds(1),
+            Copies = 9,
+            TotalPages = 0,
+            PagesPrinted = 1,
+            PagesPrintedPeak = 1,
+            Status = JobLifecycleState.Completed,
+            IsTerminal = true,
+            EventLogOutcome = EventLogOutcome.Completed,
+            EventLogPages = 1,
+            EventLogEventTimeUtc = oldTime.AddSeconds(1),
+            RegisteredQuantity = 9,
+            QuantitySource = QuantitySource.EventLogPages,
+            QuantityConfidence = QuantityConfidence.Estimated,
+            NeedsReview = true,
+            Source = JobRecordSource.EventLog,
+        };
+        await db.Jobs.InsertAsync(oldJob, default);
+        var harness = new EngineHarness(db, settings =>
+        {
+            settings.EventLogEnabled = true;
+            settings.EventLogPollIntervalMs = 1000;
+        });
+        await harness.StartAsync();
+
+        // 当前任务：文档名是工作簿名，份数 3，单页模板；队列先消失成待确认（307 尚未轮询到）。
+        var snapshot = TestData.Job(880, "示例标签20261223.xlsx", 1, 0, JobStatusFlags.Printing);
+        snapshot.Copies = 3;
+        await harness.CycleAsync(TestData.Collection(TestData.Printer(jobs: snapshot)));
+        await harness.CycleAsync(TestData.Collection(TestData.Printer()));
+        var pending = (await db.Jobs.QueryAsync(new JobQuery { IncludeActive = true, Limit = 100 }, default))
+            .Single(job => job.DocumentName == "示例标签20261223.xlsx");
+        Assert.Equal(JobLifecycleState.PendingConfirmation, pending.Status);
+        Assert.Equal(1, pending.RegisteredQuantity);
+
+        // 307 的文档名被脱敏为“打印文档”；三天前同 JobId 的旧任务不能抢走该事件。
+        var eventTime = harness.Clock.UtcNow.AddSeconds(2);
+        harness.EventLog.Batches.Enqueue(new[]
+        {
+            TestData.CompletedEvent(eventTime, 880, TestData.PrinterName, "打印文档", "tester", 1, recordId: 9101),
+        });
+        await harness.CycleAsync(TestData.Collection(TestData.Printer()));
+
+        var jobs = await db.Jobs.QueryAsync(new JobQuery { IncludeActive = true, Limit = 100 }, default);
+        var current = jobs.Single(job => job.DocumentName == "示例标签20261223.xlsx");
+        Assert.Equal(JobLifecycleState.Completed, current.Status);
+        Assert.Equal(3, current.RegisteredQuantity);
+        Assert.Equal(QuantitySource.EventLogPages, current.QuantitySource);
+        Assert.Equal(QuantityConfidence.Estimated, current.QuantityConfidence);
+        Assert.Equal(EventLogOutcome.Completed, current.EventLogOutcome);
+        Assert.Equal(string.Empty, current.ErrorMessage);
+        Assert.Contains(await db.Events.GetByJobAsync(current.Id, default),
+            evt => evt.EventType == PrintEventType.Completed && evt.Source == EventSource.EventLog
+                   && evt.SourceEventKey != null && evt.SourceEventKey.Contains("|9101|"));
+
+        var oldAfter = await db.Jobs.GetByIdAsync(oldJob.Id, default);
+        Assert.NotNull(oldAfter);
+        Assert.Equal(9, oldAfter!.Copies);
+        Assert.Equal(9, oldAfter.RegisteredQuantity);
+        Assert.Equal(oldTime.AddSeconds(1), oldAfter.EndedAtUtc);
+        Assert.DoesNotContain(await db.Events.GetByJobAsync(oldAfter.Id, default),
+            evt => evt.Source == EventSource.EventLog && evt.EventType == PrintEventType.Completed
+                   && evt.SourceEventKey != null && evt.SourceEventKey.Contains("|9101|"));
+    }
+
+    [Fact]
+    public async Task EventLogCompleted_WhenOnlyOldJobSharesJobId_DoesNotAttachToOldJob()
+    {
+        using var db = TestDatabase.Create();
+        var oldTime = new DateTime(2026, 12, 15, 2, 0, 0, DateTimeKind.Utc);
+        var oldJob = new PrintJobRecord
+        {
+            JobKey = JobIdentity.BuildKey(TestData.PrinterName, 881, oldTime),
+            PrinterName = TestData.PrinterName,
+            JobId = 881,
+            DocumentName = "打印文档",
+            FirstSeenUtc = oldTime,
+            DisappearedAtUtc = oldTime.AddSeconds(1),
+            EndedAtUtc = oldTime.AddSeconds(1),
+            LastUpdatedUtc = oldTime.AddSeconds(1),
+            Copies = 7,
+            TotalPages = 0,
+            PagesPrinted = 1,
+            PagesPrintedPeak = 1,
+            Status = JobLifecycleState.Completed,
+            IsTerminal = true,
+            EventLogOutcome = EventLogOutcome.Completed,
+            EventLogPages = 1,
+            EventLogEventTimeUtc = oldTime.AddSeconds(1),
+            RegisteredQuantity = 7,
+            QuantitySource = QuantitySource.EventLogPages,
+            QuantityConfidence = QuantityConfidence.Estimated,
+            NeedsReview = true,
+            Source = JobRecordSource.EventLog,
+        };
+        await db.Jobs.InsertAsync(oldJob, default);
+        var harness = new EngineHarness(db, settings =>
+        {
+            settings.EventLogEnabled = true;
+            settings.EventLogPollIntervalMs = 1000;
+        });
+        await harness.StartAsync();
+        var eventTime = harness.Clock.UtcNow.AddSeconds(2);
+        harness.EventLog.Batches.Enqueue(new[]
+        {
+            TestData.CompletedEvent(eventTime, 881, TestData.PrinterName, "打印文档", "tester", 1, recordId: 9102),
+        });
+        await harness.CycleAsync(TestData.Collection(TestData.Printer()));
+
+        var oldAfter = await db.Jobs.GetByIdAsync(oldJob.Id, default);
+        Assert.NotNull(oldAfter);
+        Assert.Equal(7, oldAfter!.Copies);
+        Assert.Equal(7, oldAfter.RegisteredQuantity);
+        Assert.Equal(oldTime.AddSeconds(1), oldAfter.EndedAtUtc);
+
+        var jobs = await db.Jobs.QueryAsync(new JobQuery { IncludeActive = true, Limit = 100 }, default);
+        Assert.Equal(2, jobs.Count);
+        var fallback = jobs.Single(job => job.Id != oldJob.Id);
+        Assert.Equal(JobLifecycleState.Completed, fallback.Status);
+        Assert.Equal(JobRecordSource.EventLog, fallback.Source);
+        Assert.Equal(1, fallback.RegisteredQuantity);
+        Assert.Equal(EventLogOutcome.Completed, fallback.EventLogOutcome);
+        Assert.Contains(await db.Events.GetByJobAsync(fallback.Id, default),
+            evt => evt.EventType == PrintEventType.Completed && evt.Source == EventSource.EventLog
+                   && evt.SourceEventKey != null && evt.SourceEventKey.Contains("|9102|"));
+    }
+
+    [Fact]
     public async Task FastPagePeak_RecoversTailPagesWhenQueuePollMissedThem()
     {
         using var db = TestDatabase.Create();
