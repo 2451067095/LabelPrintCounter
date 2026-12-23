@@ -108,7 +108,10 @@ public static class OfficeTemplateMatcher
         var index = batchOrdinal < 0 ? 0 : batchOrdinal % selected.Count;
         var sheet = selected[index];
         var expectedPages = sheet.PageCount > 0 ? sheet.PageCount : (int?)null;
-        return new JobTemplateResolution(sheet.Name.Trim(), expectedPages, selected.Count);
+        var selectedInfo = selected
+            .Select(item => new JobSheetInfo(item.Name.Trim(), item.PageCount > 0 ? item.PageCount : 0))
+            .ToList();
+        return new JobTemplateResolution(sheet.Name.Trim(), expectedPages, selected.Count, selectedInfo);
     }
 
     /// <summary>

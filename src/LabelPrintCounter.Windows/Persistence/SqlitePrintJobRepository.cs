@@ -112,6 +112,15 @@ public sealed class SqlitePrintJobRepository : IPrintJobRepository
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    public async Task<bool> DeleteAsync(long id, CancellationToken cancellationToken)
+    {
+        await using var connection = _factory.Open();
+        await using var command = connection.CreateCommand();
+        command.CommandText = "DELETE FROM print_jobs WHERE id = $id;";
+        command.Parameters.AddWithValue("$id", id);
+        return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) > 0;
+    }
+
     public async Task<PrintJobRecord?> GetByIdAsync(long id, CancellationToken cancellationToken)
     {
         await using var connection = _factory.Open();

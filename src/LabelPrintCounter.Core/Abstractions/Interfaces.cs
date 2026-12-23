@@ -56,6 +56,8 @@ public interface IPrintJobRepository
 {
     Task<long> InsertAsync(PrintJobRecord record, CancellationToken cancellationToken);
     Task UpdateAsync(PrintJobRecord record, CancellationToken cancellationToken);
+    /// <summary>删除任务记录（仅用于多工作表批次合并时删除被合并的物理任务；事件外键置空）。</summary>
+    Task<bool> DeleteAsync(long id, CancellationToken cancellationToken);
     Task<PrintJobRecord?> GetByIdAsync(long id, CancellationToken cancellationToken);
     Task<PrintJobRecord?> GetByKeyAsync(string jobKey, CancellationToken cancellationToken);
     Task<IReadOnlyList<PrintJobRecord>> GetActiveAsync(CancellationToken cancellationToken);
@@ -179,4 +181,8 @@ public sealed record JobTemplateResolutionRequest(
 public sealed record JobTemplateResolution(
     string TemplateName,
     int? ExpectedPages = null,
-    int SelectedSheetCount = 1);
+    int SelectedSheetCount = 1,
+    IReadOnlyList<JobSheetInfo>? SelectedSheets = null);
+
+/// <summary>本次打印实际选中的工作表（按打印顺序）及每表打印页数；页数未知时为 0。</summary>
+public sealed record JobSheetInfo(string Name, int PageCount);

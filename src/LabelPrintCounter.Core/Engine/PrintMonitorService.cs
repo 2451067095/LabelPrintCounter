@@ -315,6 +315,9 @@ public sealed partial class PrintMonitorService
                 await FinalizeMissingJobsAsync(cycleNow, cancellationToken).ConfigureAwait(false);
             }
 
+            // 多工作表批次（Excel 每份拆任务 / WPS 多表合任务）在物理任务终态且批次空闲后拆分/合并。
+            await ProcessMultiSheetBatchesAsync(cycleNow, cancellationToken).ConfigureAwait(false);
+
             // 打印机在运行中被移除/卸载时，其活动任务不会再出现在任何队列中；每 5 分钟对照一次已安装打印机，
             // 避免“僵尸活动任务”让程序永久停留在 80ms 活跃轮询并占满“实时任务”。
             if (_active.Count > 0 &&
@@ -624,6 +627,8 @@ public sealed partial class PrintMonitorService
         await ApplyReprintDetectionAsync(record, now, cancellationToken).ConfigureAwait(false);
 
         await _jobs.InsertAsync(record, cancellationToken).ConfigureAwait(false);
+        ClearMergedAliasesForJob(record.PrinterName, record.JobId);
+        CaptureMultiSheetResolution(record, templateResolution);
         _active[record.Id] = record;
         _lastActivePersistUtc[record.Id] = now;
 
@@ -752,6 +757,7 @@ public sealed partial class PrintMonitorService
                 var templateResolution = await ResolveTemplateDetailedAsync(record, now, 0, cancellationToken)
                     .ConfigureAwait(false);
                 ApplyTemplateResolution(record, snapshot.TotalPages, snapshot.PagesPrinted, templateResolution);
+                CaptureMultiSheetResolution(record, templateResolution);
                 if (!string.IsNullOrWhiteSpace(record.TemplateName))
                 {
                     _lastTemplateAttemptUtc.Remove(record.Id);
@@ -880,6 +886,7 @@ public sealed partial class PrintMonitorService
             var templateResolution = await ResolveTemplateDetailedAsync(record, now, 0, cancellationToken)
                 .ConfigureAwait(false);
             ApplyTemplateResolution(record, snapshot.TotalPages, snapshot.PagesPrinted, templateResolution);
+            CaptureMultiSheetResolution(record, templateResolution);
         }
 
         if (record.CategorySource != CategorySource.Manual)

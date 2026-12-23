@@ -113,7 +113,7 @@ public sealed partial class PrintMonitorService
     /// <summary>
     /// 事件日志找不到活动任务时，按“打印机 + JobId + 事件时间落在任务原始生命周期内”选择终态任务。
     /// 不再用文档名作为硬过滤：未开启文档名策略时 307/310 的文档名统一是“打印文档”，
-    /// 旧任务可能恰好同名，而当前任务反而是“示例标签.xlsx”。优先原始结束时间最近者；
+    /// 旧任务可能恰好同名，而当前任务反而是“天虹标签.xlsx”。优先原始结束时间最近者；
     /// 仅当 2 秒内仍有多个候选时，用文档名做次要判据。
     /// </summary>
     private async Task<PrintJobRecord?> FindRecentTerminalJobForEventAsync(
@@ -154,7 +154,7 @@ public sealed partial class PrintMonitorService
 
         if (matches.Count == 0)
         {
-            return null;
+            return await FindMergedMultiSheetAliasJobAsync(logEvent, cancellationToken).ConfigureAwait(false);
         }
 
         var nearestEnd = matches.Min(m => m.EndDistance);
@@ -308,6 +308,7 @@ public sealed partial class PrintMonitorService
                 var incomingPages = logEvent.PagesPrinted.GetValueOrDefault();
                 var incomingCopies = logEvent.Copies.GetValueOrDefault();
                 if (candidate.QuantitySource == QuantitySource.Manual ||
+                    IsMultiSheetSplitRecord(candidate) ||
                     (incomingPages <= currentBest && incomingCopies <= 1))
                 {
                     // 补到的 307 也是核对依据。单独保留原始页数，绝不重复增加登记数或覆盖人工修正。
