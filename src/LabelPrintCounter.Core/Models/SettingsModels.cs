@@ -3,6 +3,20 @@ using System.Text.Json.Serialization;
 namespace LabelPrintCounter.Core.Models;
 
 /// <summary>
+/// 标签名称来源（历史、导出、统计、分类显示的名称）：
+/// Auto 保持原规则“工作表名优先、取不到用文件名”；
+/// SingleSheetFileName 仅在本次只选中/只有一张工作表时用文件名（单表 Excel 子表名常是默认名）；
+/// FileNameFirst 始终用文件名，多工作表批次合并为一条按总数量登记。
+/// </summary>
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum LabelNameSource
+{
+    Auto = 0,
+    SingleSheetFileName = 1,
+    FileNameFirst = 2,
+}
+
+/// <summary>
 /// 标签打印记数的全部可配置项。整体以 JSON 存入 settings 表 app.settings 键。
 /// </summary>
 public sealed class AppSettings
@@ -17,6 +31,12 @@ public sealed class AppSettings
     public int EventLogLookbackMinutes { get; set; } = 10;
     public EventLogProfile EventLog { get; set; } = new();
     public string ExportDirectory { get; set; } = string.Empty;
+    /// <summary>
+    /// 标签名称来源，默认 Auto（工作表名优先）。员工使用单表 Excel 且子表名为默认名时，
+    /// 可改为 SingleSheetFileName（单表用文件名）或 FileNameFirst（始终用文件名）。
+    /// 仅影响保存设置之后的新任务，历史记录保留打印当时的名称。
+    /// </summary>
+    public LabelNameSource LabelNameSource { get; set; } = LabelNameSource.Auto;
     /// <summary>历史记录导出最近一次勾选的字段（空表示使用“标签名称+登记数量”推荐预设）。</summary>
     public List<string> ExportJobFields { get; set; } = new();
     /// <summary>异常事件导出最近一次勾选的字段（空表示使用“常用字段”预设）。</summary>
@@ -73,6 +93,7 @@ public sealed class AppSettings
             EventLogLookbackMinutes = EventLogLookbackMinutes,
             EventLog = (EventLog ?? new EventLogProfile()).Clone(),
             ExportDirectory = ExportDirectory,
+            LabelNameSource = LabelNameSource,
             ExportJobFields = new List<string>(ExportJobFields ?? new List<string>()),
             ExportEventFields = new List<string>(ExportEventFields ?? new List<string>()),
             ExportLabelFields = new List<string>(ExportLabelFields ?? new List<string>()),
@@ -124,6 +145,10 @@ public sealed class AppSettings
         EventLog ??= new EventLogProfile();
         EventLog.Normalize();
         ExportDirectory ??= string.Empty;
+        if (!Enum.IsDefined(typeof(LabelNameSource), LabelNameSource))
+        {
+            LabelNameSource = LabelNameSource.Auto;
+        }
         ExportJobFields = CleanExportKeys(ExportJobFields);
         ExportEventFields = CleanExportKeys(ExportEventFields);
         ExportLabelFields = CleanExportKeys(ExportLabelFields);

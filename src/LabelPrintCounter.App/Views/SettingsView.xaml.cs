@@ -125,6 +125,9 @@ public partial class SettingsView : UserControl, IRefreshableView
         DataRetentionBox.Text = settings.DataRetentionDays.ToString();
         CacheCleanupStatusText.Text = string.Empty;
         ExportDirectoryBox.Text = settings.ExportDirectory;
+        NameSourceAutoRadio.IsChecked = settings.LabelNameSource == LabelNameSource.Auto;
+        NameSourceSingleFileRadio.IsChecked = settings.LabelNameSource == LabelNameSource.SingleSheetFileName;
+        NameSourceFileFirstRadio.IsChecked = settings.LabelNameSource == LabelNameSource.FileNameFirst;
         MonitorAllRadio.IsChecked = settings.MonitorAllPrinters;
         MonitorSelectedRadio.IsChecked = !settings.MonitorAllPrinters;
         PrinterList.IsEnabled = !settings.MonitorAllPrinters;
@@ -960,6 +963,11 @@ public partial class SettingsView : UserControl, IRefreshableView
         settings.EventLogEnabled = true;
         settings.EventLog = profile;
         settings.ExportDirectory = exportDirectory;
+        settings.LabelNameSource = NameSourceFileFirstRadio.IsChecked == true
+            ? LabelNameSource.FileNameFirst
+            : NameSourceSingleFileRadio.IsChecked == true
+                ? LabelNameSource.SingleSheetFileName
+                : LabelNameSource.Auto;
         settings.MonitorAllPrinters = MonitorAllRadio.IsChecked == true;
         settings.AutoStart = AutoStartCheck.IsChecked == true;
         settings.MinimizeToTrayOnClose = MinimizeTrayCheck.IsChecked == true;

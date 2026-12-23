@@ -983,7 +983,7 @@ public sealed partial class PrintMonitorService
     /// 且 Office 能读出该模板打印页数时，用模板页数作为总页数兜底，避免数量显示 0/空白。
     /// 后续队列若报告真实总页数/已打印页数，仍以更大值为准。
     /// </summary>
-    private static void ApplyTemplateResolution(
+    private void ApplyTemplateResolution(
         PrintJobRecord record,
         int observedTotalPages,
         int observedPagesPrinted,
@@ -994,9 +994,10 @@ public sealed partial class PrintMonitorService
             return;
         }
 
-        if (!string.IsNullOrWhiteSpace(resolution.TemplateName))
+        var chosenName = ChooseLabelName(record, resolution);
+        if (!string.IsNullOrWhiteSpace(chosenName))
         {
-            record.TemplateName = resolution.TemplateName;
+            record.TemplateName = chosenName;
         }
 
         if (resolution.ExpectedPages is > 0)
@@ -1014,6 +1015,46 @@ public sealed partial class PrintMonitorService
             var expected = (long)resolution.ExpectedPages.Value * Math.Max(1, record.Copies);
             record.TotalPages = expected >= int.MaxValue ? int.MaxValue : (int)expected;
         }
+    }
+
+    /// <summary>
+    /// 按“标签名称来源”设置选择历史/导出显示的名称：
+    /// - Auto：工作表名优先（原规则）；
+    /// - SingleSheetFileName：本次只选中/只有一张工作表时用文件名，多表仍用工作表名；
+    /// - FileNameFirst：始终用文件名；若队列文档名是脱敏的“打印文档”或为空，则退回工作表名。
+    /// 文件名模式仅在已有 Office/WPS 模板解析结果时生效；解析尚未到达时保持空模板，
+    /// 由显示层回退文档名并继续重试解析。
+    /// </summary>
+    private string ChooseLabelName(PrintJobRecord record, JobTemplateResolution? resolution)
+    {
+        if (resolution is null)
+        {
+            return string.Empty;
+        }
+
+        var sheetName = resolution.TemplateName?.Trim() ?? string.Empty;
+        var selectedSheetCount = resolution.SelectedSheets?.Count ?? resolution.SelectedSheetCount;
+        var fileName = GetFileNameLabel(record.DocumentName);
+        var preferFile = _settings.LabelNameSource == LabelNameSource.FileNameFirst ||
+                         (_settings.LabelNameSource == LabelNameSource.SingleSheetFileName && selectedSheetCount <= 1);
+        if (preferFile && IsMeaningfulFileName(fileName))
+        {
+            return fileName;
+        }
+
+        return sheetName;
+    }
+
+    private static string GetFileNameLabel(string? documentName)
+    {
+        return (documentName ?? string.Empty).Trim();
+    }
+
+    private static bool IsMeaningfulFileName(string? documentName)
+    {
+        var value = GetFileNameLabel(documentName);
+        return value.Length > 0 &&
+               !string.Equals(value, "打印文档", StringComparison.OrdinalIgnoreCase);
     }
 
     private async Task ApplyReprintDetectionAsync(

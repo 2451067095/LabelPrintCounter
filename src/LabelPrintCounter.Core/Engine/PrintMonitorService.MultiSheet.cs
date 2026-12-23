@@ -17,7 +17,7 @@ namespace LabelPrintCounter.Core.Engine;
 /// </summary>
 public sealed partial class PrintMonitorService
 {
-    internal const string MultiSheetSplitNoteMarker = "多工作表批次自动拆分";
+    internal const string MultiSheetSplitNoteMarker = "多工作表批次";
     private static readonly TimeSpan MultiSheetBatchGap = TimeSpan.FromSeconds(12);
     private static readonly TimeSpan MultiSheetBatchIdle = TimeSpan.FromSeconds(8);
     private static readonly TimeSpan MultiSheetCombinedMinIdle = TimeSpan.FromSeconds(3);
@@ -431,6 +431,56 @@ public sealed partial class PrintMonitorService
         var baseClone = CloneJobForMultiSheet(master);
         var batchJobIds = ordered.Select(job => job.Id).ToHashSet();
 
+        // 名称来源=始终用文件名：不再按表拆行，而是把整个多表批次合并为一条（文件名 + 总数量）。
+        if (_settings.LabelNameSource == LabelNameSource.FileNameFirst &&
+            IsMeaningfulFileName(master.DocumentName))
+        {
+            var fileName = GetFileNameLabel(master.DocumentName);
+            var totalQuantity = copies * perCopyPages;
+            master.TemplateName = fileName;
+            master.TemplateExpectedPages = perCopyPages;
+            master.TotalPages = perCopyPages;
+            master.PagesPrinted = perCopyPages;
+            master.PagesPrintedPeak = perCopyPages;
+            master.Copies = copies;
+            master.RegisteredQuantity = totalQuantity;
+            master.QuantitySource = copies > 1
+                ? (anyEventCompleted ? QuantitySource.EventLogPages : QuantitySource.ActualPagesPrinted)
+                : QuantitySource.ActualPagesPrinted;
+            master.QuantityConfidence = copies > 1
+                ? QuantityConfidence.Estimated
+                : QuantityConfidence.Confirmed;
+            master.NeedsReview = copies > 1;
+            master.Status = master.Status == JobLifecycleState.CompletedAfterRecovery
+                ? JobLifecycleState.CompletedAfterRecovery
+                : JobLifecycleState.Completed;
+            master.IsTerminal = true;
+            master.EventLogOutcome = anyEventCompleted ? EventLogOutcome.Completed : master.EventLogOutcome;
+            master.EventLogPages = perCopyPages;
+            master.EventLogEventTimeUtc = eventTime;
+            master.EventLogRecordId = masterEventRecordId;
+            master.ErrorMessage = string.Empty;
+            master.IsReprint = false;
+            master.ReprintOfJobId = null;
+            master.HadInterruption = false;
+            master.Recovered = false;
+            master.DeletingSeen = false;
+            master.FirstSeenUtc = firstSeen;
+            master.SubmittedAtUtc = submittedAt;
+            master.EndedAtUtc = endedAt;
+            master.DisappearedAtUtc = disappearedAt;
+            master.LastUpdatedUtc = now;
+            master.Notes = BuildMultiSheetFileNameNotes(originalNotes, sheetCount, copies, perCopyPages, totalQuantity);
+            var fileNameClassification = _classifier.Classify(fileName, _rules, DisplayText.DefaultCategory);
+            master.Category = fileNameClassification.Category;
+            master.CategorySource = fileNameClassification.MatchedRule ? CategorySource.Auto : CategorySource.Default;
+            await ApplyMultiSheetReprintAsync(master, batchJobIds, now, cancellationToken).ConfigureAwait(false);
+            await _jobs.UpdateAsync(master, cancellationToken).ConfigureAwait(false);
+            await RemoveMergedMultiSheetJobsAsync(ordered.Skip(1), master, now, cancellationToken).ConfigureAwait(false);
+            _multiSheetMetas.Remove(master.Id);
+            return true;
+        }
+
         for (var index = 0; index < sheetCount; index++)
         {
             var sheet = state.Sheets[index];
@@ -515,7 +565,19 @@ public sealed partial class PrintMonitorService
             }
         }
 
-        foreach (var removed in ordered.Skip(1))
+        await RemoveMergedMultiSheetJobsAsync(ordered.Skip(1), master, now, cancellationToken).ConfigureAwait(false);
+
+        _multiSheetMetas.Remove(master.Id);
+        return true;
+    }
+
+    private async Task RemoveMergedMultiSheetJobsAsync(
+        IEnumerable<PrintJobRecord> removedJobs,
+        PrintJobRecord master,
+        DateTime now,
+        CancellationToken cancellationToken)
+    {
+        foreach (var removed in removedJobs)
         {
             RememberMergedAliases(new[] { removed }, master, now);
             _multiSheetMetas.Remove(removed.Id);
@@ -526,9 +588,6 @@ public sealed partial class PrintMonitorService
             _absentAtDiscovery.Remove(removed.Id);
             await _jobs.DeleteAsync(removed.Id, cancellationToken).ConfigureAwait(false);
         }
-
-        _multiSheetMetas.Remove(master.Id);
-        return true;
     }
 
     /// <summary>
@@ -625,7 +684,18 @@ public sealed partial class PrintMonitorService
         int sheetPages,
         int quantity)
     {
-        var batchNote = $"{MultiSheetSplitNoteMarker}：{sheetCount} 个工作表 × {copies} 份；本表 {sheetPages} 页 × {copies} 份 = 登记 {quantity}。";
+        var batchNote = $"{MultiSheetSplitNoteMarker}自动拆分：{sheetCount} 个工作表 × {copies} 份；本表 {sheetPages} 页 × {copies} 份 = 登记 {quantity}。";
+        return string.IsNullOrWhiteSpace(originalNotes) ? batchNote : batchNote + " " + originalNotes.Trim();
+    }
+
+    private static string BuildMultiSheetFileNameNotes(
+        string? originalNotes,
+        int sheetCount,
+        int copies,
+        int perCopyPages,
+        int totalQuantity)
+    {
+        var batchNote = $"{MultiSheetSplitNoteMarker}按文件名合并：{sheetCount} 个工作表 × {copies} 份；每份 {perCopyPages} 页，共登记 {totalQuantity}。";
         return string.IsNullOrWhiteSpace(originalNotes) ? batchNote : batchNote + " " + originalNotes.Trim();
     }
 

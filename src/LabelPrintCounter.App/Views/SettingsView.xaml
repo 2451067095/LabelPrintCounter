@@ -112,6 +112,28 @@
 
                 <Border Style="{StaticResource CardStyle}" Margin="0,0,0,12">
                     <StackPanel>
+                        <TextBlock Text="标签名称来源" FontSize="15" FontWeight="SemiBold"/>
+                        <TextBlock Style="{StaticResource SubtitleStyle}" TextWrapping="Wrap" Margin="0,6,0,8"
+                                   Text="决定历史记录、统计、导出和分类使用的“标签名称”。只影响保存设置后的新任务，历史记录保留打印当时的名称。"/>
+                        <RadioButton x:Name="NameSourceAutoRadio" GroupName="LabelNameSource" Margin="0,0,0,6"
+                                     Content="自动（工作表名优先；取不到用文件名）"/>
+                        <TextBlock Style="{StaticResource SubtitleStyle}" TextWrapping="Wrap" Margin="24,0,0,8"
+                                   Text="原规则。多表工作簿按每张选中表拆行/合并，适合同时打印多张标签表。"/>
+                        <RadioButton x:Name="NameSourceSingleFileRadio" GroupName="LabelNameSource" Margin="0,0,0,6"
+                                     Content="单表用文件名，多表用工作表名（推荐：Excel 只有一个子表或只选中一张表）"/>
+                        <TextBlock Style="{StaticResource SubtitleStyle}" TextWrapping="Wrap" Margin="24,0,0,8"
+                                   Text="员工直接用 Excel 打印单个标签表、子表名还是默认的 Sheet1/工作表1 时，用工作簿文件名作为标签名称；同时选中多张表仍按每张表名登记。"/>
+                        <RadioButton x:Name="NameSourceFileFirstRadio" GroupName="LabelNameSource" Margin="0,0,0,6"
+                                     Content="始终用文件名（多张表合并为一条，按总数量登记）"/>
+                        <TextBlock Style="{StaticResource SubtitleStyle}" TextWrapping="Wrap" Margin="24,0,0,8"
+                                   Text="所有任务都用打印队列中的工作簿/文档文件名；同时选中多张标签表时不再按表拆行，每个批次只记一条、数量为总打印页数/份数。"/>
+                        <TextBlock Style="{StaticResource SubtitleStyle}" TextWrapping="Wrap" Margin="0,2,0,0"
+                                   Text="文件名为空或事件日志脱敏为“打印文档”时，仍回退到工作表名，不会把“打印文档”当成标签名称。"/>
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource CardStyle}" Margin="0,0,0,12">
+                    <StackPanel>
                         <TextBlock Text="监控范围" FontSize="15" FontWeight="SemiBold"/>
                         <StackPanel Margin="0,8,0,0">
                             <StackPanel Orientation="Horizontal">
